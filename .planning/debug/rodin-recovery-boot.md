@@ -127,6 +127,11 @@ next_action: Confirm whether the supplied custom-looking Android 16 generic / An
   found: `.github/workflows/orangefox-build.yml` is dispatch-only, pins the manifest, `bootable/recovery`, `build/make`, `build/soong`, `vendor/twrp` and resolved `vendor/recovery` commit, asserts R12.0, builds `vendorbootimage` and runs the OrangeFox packer. The default runner is `avrea-ubuntu-24.04-16-vcpu`; 8/32-vCPU and `ubuntu-24.04` are selectable. Avrea requires its GitHub App or the job stays queued, and its scratch-disk size is undocumented, so a billed 200 GB persistent disk is an explicit opt-in. ccache is now keyed by the manifest commit. The workflow has not been dispatched.
   implication: The build can be offloaded to Avrea without changing the GitHub Actions file layout, but no compile, artifact or hardware evidence exists yet. The hosted fallback may fail the 55 GiB capacity gate. No build, image, commit, push or flash occurred. Verdict: NOT FLASH-READY.
 
+- timestamp: 2026-11-30
+  checked: Avrea run 46414154544, `repo` source and a local detached-manifest reproduction.
+  found: `repo sync` failed with `revision refs/heads/master in manifests not found`. `repo init -b fox_16.0` and the pinned-commit fetch succeeded, but the workflow detached `.repo/manifests` before sync. `ManifestProject` starts with `revisionExpr=refs/heads/<default branch>`, and `PreSync()` only replaces it when the checkout is on a branch; a detached manifest keeps `refs/heads/master`, which the OrangeFox repository does not have. Adding `repo sync --no-manifest-update` skips the manifest-project update and the same detached checkout syncs successfully.
+  implication: The failure is a workflow ordering bug, not a GitLab outage. `--no-manifest-update` is now part of the pinned sync and a tree check requires it. No local source change beyond the workflow and verifier; no new image or flash.
+
 ## Eliminated
 
 - hypothesis: Stock device VINTF fragments under /system are inherently misplaced or require ordinary Android's /vendor layout.

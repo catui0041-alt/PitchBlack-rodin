@@ -255,7 +255,14 @@ jobs:
           trap 'kill "$heartbeat" 2>/dev/null || true' EXIT
           ok=0
           for attempt in 1 2 3; do
-            if repo sync -c -j4 --retry-fetches=3 --no-clone-bundle --no-tags --optimized-fetch; then
+            # --no-manifest-update is required with a detached manifest. repo
+            # builds ManifestProject with revisionExpr=refs/heads/<default>,
+            # and PreSync only replaces it when the checkout is on a branch.
+            # Without this flag, repo sync tries to fetch refs/heads/master and
+            # fails before syncing any project. The checked-out manifest is
+            # already the reviewed commit, so skipping its update is intended.
+            if repo sync -c -j4 --retry-fetches=3 --no-clone-bundle --no-tags \
+                 --optimized-fetch --no-manifest-update; then
               ok=1; break
             fi
             echo "::warning::sync attempt ${attempt} failed, retrying"

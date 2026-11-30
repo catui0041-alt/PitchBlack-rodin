@@ -336,7 +336,8 @@ for needle in \
     "lunch twrp_rodin-bp2a-eng" \
     "vendorbootimage" \
     "make-orangefox-vendor-boot.sh" \
-    "verify_image"
+    "verify_image" \
+    "--no-manifest-update"
 do
     grep -qF -- "${needle}" "${ofox_workflow}" || ofox_missing="${ofox_missing} ${needle}"
 done
