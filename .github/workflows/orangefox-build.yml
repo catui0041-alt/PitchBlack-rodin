@@ -282,7 +282,22 @@ jobs:
           # tree would change whenever upstream does. If a pinned commit is no
           # longer reachable, the checkout fails and the build stops.
           pin() {
-            local path="$1" want="$2"
+            local path="$1" want="$2" remote
+            # repo sync uses --depth=1, so a reviewed commit is usually an
+            # ancestor whose tree was never downloaded. Fetch that exact commit
+            # before checking it out; `git checkout` otherwise fails with
+            # "unable to read tree (<sha>)". repo names the remote after the
+            # manifest remote, not "origin".
+            if ! git -C "$path" cat-file -e "${want}^{tree}" 2>/dev/null; then
+              remote="$(git -C "$path" remote | head -n1)"
+              [[ -n "$remote" ]] || { echo "::error::${path} has no git remote" >&2; return 1; }
+              git -C "$path" fetch --depth=1 "$remote" "$want" 2>/dev/null || \
+                git -C "$path" fetch --unshallow "$remote"
+            fi
+            git -C "$path" cat-file -e "${want}^{tree}" || {
+              echo "::error::${path} still lacks the tree for ${want}" >&2
+              return 1
+            }
             git -C "$path" checkout --detach "$want" >/dev/null
           }
           pin bootable/recovery "${RECOVERY_COMMIT}"

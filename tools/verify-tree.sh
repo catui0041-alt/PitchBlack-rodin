@@ -336,6 +336,8 @@ for needle in \
     "lunch twrp_rodin-bp2a-eng" \
     "vendorbootimage" \
     "make-orangefox-vendor-boot.sh" \
+    "cat-file -e" \
+    "fetch --depth=1" \
     "verify_image" \
     "--no-manifest-update"
 do

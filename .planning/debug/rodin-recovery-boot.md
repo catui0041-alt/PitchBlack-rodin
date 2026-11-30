@@ -132,6 +132,11 @@ next_action: Confirm whether the supplied custom-looking Android 16 generic / An
   found: `repo sync` failed with `revision refs/heads/master in manifests not found`. `repo init -b fox_16.0` and the pinned-commit fetch succeeded, but the workflow detached `.repo/manifests` before sync. `ManifestProject` starts with `revisionExpr=refs/heads/<default branch>`, and `PreSync()` only replaces it when the checkout is on a branch; a detached manifest keeps `refs/heads/master`, which the OrangeFox repository does not have. Adding `repo sync --no-manifest-update` skips the manifest-project update and the same detached checkout syncs successfully.
   implication: The failure is a workflow ordering bug, not a GitLab outage. `--no-manifest-update` is now part of the pinned sync and a tree check requires it. No local source change beyond the workflow and verifier; no new image or flash.
 
+- timestamp: 2026-11-30
+  checked: Run 46419717082 after the detached-manifest sync fix.
+  found: `repo sync --no-manifest-update` succeeded in 3m09s. The next step failed with `fatal: unable to read tree (0f7831d3240f4c3925a0b5fd7d2c907ddf8704c2)` because repo synced with `--depth=1`: the pinned commits are ancestors whose tree objects were never downloaded. `git checkout --detach` therefore cannot materialise them.
+  implication: The sync fix is correct and now proven remotely. The identity check must deepen each project before checkout. The new `pin()` helper fetches the exact commit from the project's manifest-named remote, falls back to `--unshallow`, and refuses to continue if the tree is still missing. No image was produced; no hardware action occurred.
+
 ## Eliminated
 
 - hypothesis: Stock device VINTF fragments under /system are inherently misplaced or require ordinary Android's /vendor layout.
