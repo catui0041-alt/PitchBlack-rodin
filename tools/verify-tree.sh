@@ -290,11 +290,11 @@ inputs = triggers["workflow_dispatch"]["inputs"]
 
 runner = inputs["runner"]
 assert runner.get("type") == "choice", "runner must be a choice input"
-assert runner.get("default") == "avrea-ubuntu-latest-16-vcpu", \
+assert runner.get("default") == "avrea-ubuntu-24.04-16-vcpu", \
     "the default runner is not the reviewed Avrea 16-vCPU label"
 options = set(runner.get("options", []))
-for label in ("avrea-ubuntu-latest-8-vcpu", "avrea-ubuntu-latest-16-vcpu",
-              "avrea-ubuntu-latest-32-vcpu", "ubuntu-24.04"):
+for label in ("avrea-ubuntu-24.04-8-vcpu", "avrea-ubuntu-24.04-16-vcpu",
+              "avrea-ubuntu-24.04-32-vcpu", "ubuntu-24.04"):
     assert label in options, "runner option missing: %s" % label
 
 disk = inputs["disk"]

@@ -190,7 +190,7 @@ vendor_boot.img ─┬ platform ramdisk │→ البوت لودر يقلع reco
 | 3 | نسخة Global تحتاج وحدات معدّلة (patched) حسب تقرير المنفذ المرجعي | إن كنت على Firmware Global ولم يعمل اللمس، هذه أول نقطة تحقيق |
 | 4 | `PRODUCT_SHIPPING_API_LEVEL`: منتج PBRP ما زال 34، بينما منتج OrangeFox يستخدم **35** المقاس من `ro.product.first_api_level` في `prop.default` الأصلي | لا ترفعه إلى 36 لمجرد أن شجرة المصدر API 36؛ القيمة تصف الجهاز لا الشجرة. الرفع الخاطئ يكسر البناء |
 | 5 | فرق في مقاس `super`: 9,125,756,928 (شجرة LineageOS) مقابل 11,811,160,064 (المنفذ المرجعي) | لا يؤثر على الاسترجاع إطلاقاً (لا نبني super.img)، لكن وثّقتُ الفرق |
-| 6 | اختيار الفرع: PBRP `android-14.0` مقابل `android-12.1`، أو OrangeFox `fox_16.0` | OrangeFox `fox_16.0` هو قاعدة AOSP 16 وإصدار المصدر الرسمي **R12.0** (ليس R12.1). workflow الـ OrangeFox يعمل يدوياً فقط ويُثبّت الـ commits. المشغّل الافتراضي `avrea-ubuntu-latest-16-vcpu` بعد تثبيت تطبيق Avrea على المستودع، وبديله `ubuntu-24.04`؛ قرص Avrea الدائم اختياري ومُفوَّتر |
+| 6 | اختيار الفرع: PBRP `android-14.0` مقابل `android-12.1`، أو OrangeFox `fox_16.0` | OrangeFox `fox_16.0` هو قاعدة AOSP 16 وإصدار المصدر الرسمي **R12.0** (ليس R12.1). workflow الـ OrangeFox يعمل يدوياً فقط ويُثبّت الـ commits. المشغّل الافتراضي `avrea-ubuntu-24.04-16-vcpu` بعد تثبيت تطبيق Avrea على المستودع، وبديله `ubuntu-24.04`؛ قرص Avrea الدائم اختياري ومُفوَّتر |
 | 7 | لم يُطبَّق بعد: المرجع يحذف `mediatek,usb-offload` من `/soc/usb0@11201000/xhci0@11200000` في الـ DTB ليعمل USB/ADB داخل الاسترجاع | إن أقلع الاسترجاع بلا adb، هذا أول تعديل: أضف خطوة DTB مثل `tools/make-recovery-host-dtb.py` في المرجع (تحتاج `dtc`/`fdtget`/`fdtput`، وهي مثبّتة في الـ workflow) |
 
 ## عند فشل الإقلاع

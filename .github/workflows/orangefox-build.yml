@@ -13,11 +13,14 @@ name: Build OrangeFox for rodin
 #
 # Avrea runners
 # -------------
-# The default runner label is Avrea's 16-vCPU Linux runner. To use it:
+# The default runner label is Avrea's pinned Ubuntu 24.04 16-vCPU runner. To use it:
 #   1. sign in at https://console.avrea.com and install the Avrea GitHub App on
 #      this repository (or its organization);
 #   2. keep this workflow in .github/workflows/ (GitHub still schedules it);
 #   3. optionally enable Git checkout acceleration and the colocated cache.
+# Pin 24.04 rather than `latest`: Avrea's `latest` already resolves to 26.04,
+# whose apt package names differ (libxml2 and liblz4-tool have no candidate),
+# and AOSP 16 host setup is validated on 24.04.
 # If the App is not installed on this repository, the job stays queued and no
 # build starts. Choose the `ubuntu-24.04` input value to fall back to GitHub's
 # hosted runner instead. Avrea's runner disk size is not documented; the
@@ -31,12 +34,12 @@ on:
       runner:
         description: Runner label (Avrea needs the Avrea GitHub App installed)
         required: true
-        default: avrea-ubuntu-latest-16-vcpu
+        default: avrea-ubuntu-24.04-16-vcpu
         type: choice
         options:
-          - avrea-ubuntu-latest-16-vcpu
-          - avrea-ubuntu-latest-32-vcpu
-          - avrea-ubuntu-latest-8-vcpu
+          - avrea-ubuntu-24.04-16-vcpu
+          - avrea-ubuntu-24.04-32-vcpu
+          - avrea-ubuntu-24.04-8-vcpu
           - ubuntu-24.04
       build_jobs:
         description: Ninja jobs; 0 = auto (nproc, capped at 24)
@@ -145,7 +148,7 @@ jobs:
             bc bison build-essential ccache cpio curl device-tree-compiler flex \
             g++-multilib gcc-multilib git gnupg gperf imagemagick \
             lib32ncurses-dev lib32readline-dev lib32z1-dev libelf-dev \
-            liblz4-tool libncurses-dev libsdl1.2-dev libssl-dev libxml2 \
+            libncurses-dev libsdl1.2-dev libssl-dev \
             libxml2-utils lz4 openjdk-17-jdk-headless pngcrush \
             python-is-python3 python3 ripgrep rsync schedtool squashfs-tools \
             unzip xsltproc zip zlib1g-dev zstd patchelf

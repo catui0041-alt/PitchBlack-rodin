@@ -128,7 +128,7 @@ git push -u origin main
 `build/soong` و`vendor/twrp` و`vendor/recovery` قبل البناء:
 
 **Avrea (أسرع):** الـ runner الافتراضي هو
-`avrea-ubuntu-latest-16-vcpu` (64 GB RAM، بسعر \$0.032/دقيقة حسب صفحة
+`avrea-ubuntu-24.04-16-vcpu` (64 GB RAM، بسعر \$0.032/دقيقة حسب صفحة
 Avrea). لتشغيله:
 
 1. سجّل الدخول إلى <https://console.avrea.com> وثبّت **Avrea GitHub App**

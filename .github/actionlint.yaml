@@ -2,7 +2,7 @@
 # the runner choices in .github/workflows/orangefox-build.yml.
 self-hosted-runner:
   labels:
-    - avrea-ubuntu-latest-8-vcpu
-    - avrea-ubuntu-latest-16-vcpu
-    - avrea-ubuntu-latest-32-vcpu
+    - avrea-ubuntu-24.04-8-vcpu
+    - avrea-ubuntu-24.04-16-vcpu
+    - avrea-ubuntu-24.04-32-vcpu
     - avrea-disk-ofox-200gb
