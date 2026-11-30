@@ -74,7 +74,12 @@ concurrency:
 
 env:
   FOX_TOP: ${{ github.workspace }}/OrangeFox
-  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  # The Soong compile sandbox mounts the source tree read-only and only out/ is
+  # writable. ccache must therefore live under the build output, not in the
+  # workspace root, or every compile dies with "ccache: error: Read-only file
+  # system". The filesystem step below symlinks OrangeFox to the optional disk
+  # when one is attached; this path stays the same either way.
+  CCACHE_DIR: ${{ github.workspace }}/OrangeFox/out/ccache
   CCACHE_MAXSIZE: 2G
   # Pinned source identity. OrangeFox source is R12.0; `fox_16.0` is the AOSP
   # Android 16 base, not an OrangeFox release number.
@@ -107,17 +112,24 @@ jobs:
           # Avrea exposes an attached persistent disk through PERSISTENT_DISK_PATH.
           # Put the source tree and ccache there when the optional disk label is
           # selected; otherwise use the runner's scratch filesystem. AOSP 16 does
-          # not fit in a small default runner disk.
+          # not fit in a small default runner disk. The workspace path is kept as
+          # the stable FOX_TOP so the ccache path, actions/cache path and packer
+          # do not change shape; it is a symlink when the disk is attached.
           if [ -n "${PERSISTENT_DISK_PATH:-}" ]; then
             base="$PERSISTENT_DISK_PATH"
+            install -d "${base}/OrangeFox"
+            ln -sfn "${base}/OrangeFox" "${GITHUB_WORKSPACE}/OrangeFox"
             echo "using the Avrea persistent disk at ${base}"
           else
             base="$GITHUB_WORKSPACE"
             echo "using the runner scratch filesystem at ${base}"
           fi
           install -d "$base"
-          echo "FOX_TOP=${base}/OrangeFox" >> "$GITHUB_ENV"
-          echo "CCACHE_DIR=${base}/.ccache" >> "$GITHUB_ENV"
+          echo "FOX_TOP=${GITHUB_WORKSPACE}/OrangeFox" >> "$GITHUB_ENV"
+          # CCACHE_DIR stays under the build output: the Soong compile sandbox
+          # makes the rest of the source tree read-only, so a workspace-root
+          # cache dies with "ccache: error: Read-only file system".
+          echo "CCACHE_DIR=${GITHUB_WORKSPACE}/OrangeFox/out/ccache" >> "$GITHUB_ENV"
           df -h "$base" | tail -1
 
       - name: Free runner disk space
@@ -198,10 +210,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          available_kib="$(df -Pk "${FOX_TOP%/*}" | awk 'NR == 2 {print $4}')"
+          capacity_path="$FOX_TOP"
+          [[ -e "$capacity_path" ]] || capacity_path="${FOX_TOP%/*}"
+          available_kib="$(df -Pk "$capacity_path" | awk 'NR == 2 {print $4}')"
           # An AOSP 16 recovery tree plus out/ is larger than the PBRP tree.
           # These are conservative gates, not measured requirements for a full
-          # fox_16.0 checkout; the post-sync check is the real limit.
+          # fox_16.0 checkout; the post-sync check is the real limit. Measure the
+          # disk that actually backs OrangeFox: it is a symlink to the optional
+          # Avrea persistent disk when that input is selected.
           required_kib=$((55 * 1024 * 1024))
           warn_kib=$((90 * 1024 * 1024))
           if [ -z "${available_kib}" ] || [ "${available_kib}" -lt "${required_kib}" ]; then
@@ -216,7 +232,7 @@ jobs:
             echo "::error::This build needs a 16 GB-class runner; found $((memory_kib / 1024 / 1024)) GiB RAM."
             exit 1
           fi
-          df -h "$GITHUB_WORKSPACE"
+          df -h "$capacity_path"
           free -h
 
       - name: Install the repo tool
@@ -339,7 +355,7 @@ jobs:
           fi
           du -sh "$FOX_TOP/.repo" 2>/dev/null || true
           du -sh "$FOX_TOP" 2>/dev/null || true
-          available_kib="$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR == 2 {print $4}')"
+          available_kib="$(df -Pk "$FOX_TOP" | awk 'NR == 2 {print $4}')"
           available_gib=$((available_kib / 1024 / 1024))
           echo "free after checkout: ${available_gib} GiB"
           if [ "${available_gib}" -lt 30 ]; then
@@ -355,7 +371,16 @@ jobs:
             "$GITHUB_WORKSPACE/device-tree/device/" "$FOX_TOP/device/"
           test -f "$FOX_TOP/device/xiaomi/rodin/twrp_rodin.mk"
           test -f "$FOX_TOP/device/xiaomi/rodin/fox_rodin.mk"
-          df -h "$GITHUB_WORKSPACE" | tail -1
+          df -h "$FOX_TOP" | tail -1
+
+      - name: Prepare the compiler cache directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          # actions/cache/restore needs the path to exist before it runs. The
+          # directory is under out/, which is also the only writable part of
+          # the tree inside the Soong compile sandbox.
+          install -d "$CCACHE_DIR"
 
       - name: Restore compiler cache
         id: ccache_restore

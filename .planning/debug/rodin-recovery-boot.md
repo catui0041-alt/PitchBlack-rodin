@@ -137,6 +137,11 @@ next_action: Confirm whether the supplied custom-looking Android 16 generic / An
   found: `repo sync --no-manifest-update` succeeded in 3m09s. The next step failed with `fatal: unable to read tree (0f7831d3240f4c3925a0b5fd7d2c907ddf8704c2)` because repo synced with `--depth=1`: the pinned commits are ancestors whose tree objects were never downloaded. `git checkout --detach` therefore cannot materialise them.
   implication: The sync fix is correct and now proven remotely. The identity check must deepen each project before checkout. The new `pin()` helper fetches the exact commit from the project's manifest-named remote, falls back to `--unshallow`, and refuses to continue if the tree is still missing. No image was produced; no hardware action occurred.
 
+- timestamp: 2026-11-30
+  checked: OrangeFox run 46424421344 after the pinned-commit fetch fix, through step 19 `Build vendor_boot`.
+  found: Steps 1–18 succeeded, including the pinned source identity and device-tree install. Compilation then failed with hundreds of `ccache: error: Read-only file system` errors on `out/soong/...` compiles. `CCACHE_DIR` was `$GITHUB_WORKSPACE/.ccache`, outside `out/`; the Soong compile sandbox makes the source tree read-only and only `out/` writable. The outside-sandbox `ccache -M`/`-z` steps had succeeded, masking the problem.
+  implication: The image was never produced. The workflow now keeps `CCACHE_DIR` at `$GITHUB_WORKSPACE/OrangeFox/out/ccache`, creates it before `actions/cache/restore`, and measures capacity through the `OrangeFox` symlink. No hardware action; NOT FLASH-READY.
+
 ## Eliminated
 
 - hypothesis: Stock device VINTF fragments under /system are inherently misplaced or require ordinary Android's /vendor layout.

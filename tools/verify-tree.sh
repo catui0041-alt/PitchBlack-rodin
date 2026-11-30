@@ -326,6 +326,19 @@ else
     echo "  skip  no interpreter with PyYAML found (pip install pyyaml to enable this check)"
 fi
 
+# ccache must live under the build output. Soong's compile sandbox mounts the
+# source tree read-only and leaves out/ writable; a cache in the workspace root
+# makes every compiler invocation fail with "ccache: error: Read-only file
+# system". The cache path also has to exist before actions/cache/restore runs.
+ccache_bad=""
+grep -qF 'CCACHE_DIR: ${{ github.workspace }}/OrangeFox/out/ccache' "${ofox_workflow}" || ccache_bad="${ccache_bad} cache-path"
+grep -qF 'install -d "$CCACHE_DIR"' "${ofox_workflow}" || ccache_bad="${ccache_bad} cache-dir-step"
+if [[ -z "${ccache_bad}" ]]; then
+    pass "the OrangeFox ccache lives in the writable out/ tree and exists before restore"
+else
+    fail "the OrangeFox workflow is missing:${ccache_bad}"
+fi
+
 # The workflow must build from the reviewed source identity, not from whatever
 # the branch heads happen to be when the runner starts.
 ofox_missing=""
