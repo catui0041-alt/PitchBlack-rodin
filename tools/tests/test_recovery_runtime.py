@@ -1,8 +1,12 @@
 """Regression tests for stock-init/PBRP library separation; no Android build."""
 
 import importlib.util
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -45,12 +49,12 @@ class StagingTests(unittest.TestCase):
         self.assertFalse((private / "pbrp").exists())
         self.assertEqual((self.root / "system/bin/init").read_bytes(), b"init")
 
-    def test_library_environment_is_per_service_not_global(self):
+    def test_services_do_not_depend_on_stripped_linker_environment(self):
         isolate.prepare(self.root)
         runtime = (self.root / "init.recovery.pbrp-runtime.rc").read_text()
         self.assertEqual(runtime.count("    override\n"), 3)
-        self.assertEqual(runtime.count("    setenv LD_LIBRARY_PATH " + isolate.LIBRARY_PATH), 3)
-        self.assertNotIn("export LD_LIBRARY_PATH", runtime)
+        self.assertNotIn("LD_LIBRARY_PATH", runtime)
+        self.assertNotIn("LD_CONFIG_FILE", runtime)
         self.assertNotIn("service init ", runtime)
         self.assertNotIn("service ueventd ", runtime)
         hardware = (self.root / "init.recovery.hardware.rc").read_text()
@@ -76,18 +80,130 @@ class StagingTests(unittest.TestCase):
         self.assertEqual((self.libs / "alias.so").readlink().as_posix(),
                          "/system/lib64/libfs_mgr.so")
 
+    def test_patching_requires_cleanup_before_any_library_is_changed(self):
+        isolate.prepare(self.root)
+        with patch.object(isolate, "patch_elf_runtime") as patch_elf:
+            with self.assertRaisesRegex(ValueError, "stock runtime first"):
+                isolate.patch_retained_runtime(self.root)
+            patch_elf.assert_not_called()
+
+    def test_helpers_are_patched_too_not_just_service_entrypoints(self):
+        isolate.prepare(self.root)
+        (self.root / "system/bin/init").unlink()
+        (self.root / "system/bin/sh").write_bytes(b"helper")
+        with patch.object(isolate, "patch_elf_runtime", return_value=True) as patch_elf:
+            isolate.patch_retained_runtime(self.root)
+        patched = {call.args[0].relative_to(self.root).as_posix() for call in patch_elf.call_args_list}
+        self.assertIn("system/bin/sh", patched)
+        self.assertIn("system/bin/recovery", patched)
+        self.assertIn("system/lib64/pbrp/libfs_mgr.so", patched)
+        self.assertNotIn("system/bin/init", patched)
+
+    def test_regular_arm64_elf_gets_embedded_runpath(self):
+        header = bytearray(20)
+        header[:6] = b"\x7fELF\x02\x01"
+        header[18:20] = (183).to_bytes(2, "little")
+        path = self.root / "system/bin/recovery"
+        path.write_bytes(header)
+        with patch.object(isolate.subprocess, "run") as run, \
+             patch.object(isolate.subprocess, "check_output", return_value="0x0 (NULL) 0x0\n"):
+            self.assertTrue(isolate.patch_elf_runtime(path))
+        run.assert_called_once_with(["patchelf", "--set-rpath", isolate.RUNPATH, str(path)], check=True)
+
+    def test_unsupported_elf_architecture_fails_closed(self):
+        path = self.root / "system/bin/recovery"
+        path.write_bytes(b"\x7fELF\x01\x01" + b"\x00" * 14)
+        with self.assertRaisesRegex(ValueError, "unsupported recovery ELF"):
+            isolate.patch_elf_runtime(path)
+
+    def test_static_helper_is_not_sent_to_patchelf(self):
+        header = bytearray(20)
+        header[:6] = b"\x7fELF\x02\x01"
+        header[18:20] = (183).to_bytes(2, "little")
+        path = self.root / "system/bin/busybox"
+        path.write_bytes(header)
+        with patch.object(isolate.subprocess, "run") as run, \
+             patch.object(isolate.subprocess, "check_output", return_value="There is no dynamic section in this file.\n"):
+            self.assertFalse(isolate.patch_elf_runtime(path))
+        run.assert_not_called()
+
+    def test_static_arm32_parted_needs_no_private_library_patch(self):
+        header = bytearray(20)
+        header[:6] = b"\x7fELF\x01\x01"
+        header[18:20] = (40).to_bytes(2, "little")
+        path = self.root / "system/bin/parted"
+        path.write_bytes(header)
+        with patch.object(isolate.subprocess, "run") as run, \
+             patch.object(isolate.subprocess, "check_output", return_value="There is no dynamic section in this file.\n"):
+            self.assertFalse(isolate.patch_elf_runtime(path))
+        run.assert_not_called()
+
+    def test_module_service_is_imported_without_starting_unverified_modules(self):
+        (self.root / "init.recovery.rodin-modules.rc").write_text("service rodin_recovery_modules /system/bin/load-touch-modules.sh\n    class late_start\n")
+        (self.root / "system/bin/load-touch-modules.sh").write_text("#!/system/bin/sh\n")
+        isolate.prepare(self.root)
+        runtime = (self.root / "init.recovery.pbrp-runtime.rc").read_text()
+        self.assertIn("import /init.recovery.rodin-modules.rc", runtime)
+        self.assertNotIn("start rodin_recovery_modules", runtime)
+        self.assertNotIn("exec_start rodin_recovery_modules", runtime)
+
+    def test_missing_module_loader_is_not_silently_accepted(self):
+        (self.root / "init.recovery.rodin-modules.rc").write_text("# module service\n")
+        with self.assertRaisesRegex(ValueError, "no load-touch-modules"):
+            isolate.prepare(self.root)
+
+
+class SafetyTests(unittest.TestCase):
+    def test_packer_does_not_trim_the_secure_element_ubsan_dependency(self):
+        packer = (TOOLS / "make-vendor-boot.sh").read_text()
+        trim = packer.split('RECOVERY_TRIM_PATHS="', 1)[1].split('"', 1)[0].split()
+        self.assertNotIn("vendor/lib64/libclang_rt.ubsan_standalone-aarch64-android.so", trim)
+
+    def test_device_tree_does_not_request_metadata_delete_all_keys(self):
+        product = (TOOLS.parent / "device.mk").read_text()
+        self.assertNotIn("ro.crypto.metadata_init_delete_all_keys.enabled=true", product)
+        self.assertIn("ro.crypto.metadata_init_delete_all_keys.enabled=false", product)
+
+    def test_module_service_cannot_be_started_by_its_class(self):
+        service = (TOOLS.parent / "recovery/root/init.recovery.rodin-modules.rc").read_text()
+        self.assertIn("    disabled\n", service)
+
+    def test_unverified_module_loader_fails_closed_even_when_invoked_manually(self):
+        loader = TOOLS.parent / "recovery/root/system/bin/load-touch-modules.sh"
+        self.assertNotIn('insmod "', loader.read_text())
+        with tempfile.TemporaryDirectory() as work:
+            log = Path(work) / "module.log"
+            result = subprocess.run(["sh", str(loader)], capture_output=True, text=True,
+                                    env={**os.environ, "RODIN_MODULE_LOG": str(log)})
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("module loading is blocked", result.stderr)
+            self.assertIn("BLOCKED: SCP/touch prerequisites", log.read_text())
+            self.assertIn("No recovery-only modules were loaded", log.read_text())
+
+    def test_tree_verifier_does_not_claim_revision_difference_proves_rejection(self):
+        verifier = (TOOLS.parents[3] / "tools/verify-tree.sh").read_text()
+        self.assertNotIn("every insmod of these will fail", verifier)
+        self.assertNotIn("another kernel revision can never load", verifier)
+        self.assertIn("this alone proves neither acceptance nor rejection", verifier)
+        self.assertIn("tree consistency only; hardware boot is not certified", verifier)
+
+    def test_tree_syntax_checks_exclude_the_ignored_reference_cache(self):
+        verifier = (TOOLS.parents[3] / "tools/verify-tree.sh").read_text()
+        self.assertEqual(verifier.count("-name .collect-cache"), 2)
+        self.assertEqual(verifier.count("-name __pycache__"), 2)
+
 
 class DependencyTests(unittest.TestCase):
     def setUp(self):
         self.mode = stat.S_IFREG | 0o755
         self.blobs = {
-            b"\x7fELF-init": (["libfs_mgr.so"], set(), {"fs_mgr_mount_15"}),
+            b"\x7fELF-init": (["libfs_mgr.so"], set(), {"fs_mgr_mount_15"}, []),
             b"\x7fELF-recovery": (["libfs_mgr.so", "libcutils.so"], set(),
-                                  {"fs_mgr_mount_14", "android_memset16"}),
-            b"\x7fELF-fs15": ([], {"fs_mgr_mount_15"}, set()),
-            b"\x7fELF-fs14": ([], {"fs_mgr_mount_14"}, set()),
-            b"\x7fELF-cu15": ([], set(), set()),
-            b"\x7fELF-cu14": ([], {"android_memset16"}, set()),
+                                  {"fs_mgr_mount_14", "android_memset16"}, ["/system/lib64/pbrp"]),
+            b"\x7fELF-fs15": ([], {"fs_mgr_mount_15"}, set(), []),
+            b"\x7fELF-fs14": ([], {"fs_mgr_mount_14"}, set(), []),
+            b"\x7fELF-cu15": ([], set(), set(), []),
+            b"\x7fELF-cu14": ([], {"android_memset16"}, set(), []),
         }
         self.files = {
             path: (self.mode, blob) for path, blob in (
@@ -104,6 +220,8 @@ class DependencyTests(unittest.TestCase):
         return self.blobs[data]
 
     def test_mixed_library_clean_is_rejected(self):
+        del self.files["system/lib64/pbrp/libfs_mgr.so"]
+        del self.files["system/lib64/pbrp/libcutils.so"]
         missing, unresolved = validate.check_closure(
             self.files, "system/bin/recovery", ("system/lib64",), self.parse)
         self.assertFalse(missing)
@@ -113,7 +231,7 @@ class DependencyTests(unittest.TestCase):
     def test_private_runtime_resolves_recovery_without_changing_init(self):
         for entry, search in (
             ("system/bin/init", ("system/lib64",)),
-            ("system/bin/recovery", ("system/lib64/pbrp", "system/lib64")),
+            ("system/bin/recovery", ("system/lib64",)),
         ):
             self.assertEqual(validate.check_closure(self.files, entry, search, self.parse),
                              (set(), {}))
@@ -124,18 +242,129 @@ class DependencyTests(unittest.TestCase):
                                           ("system/lib64",), self.parse)
         self.assertEqual(missing, {"libfs_mgr.so"})
 
+    def test_private_directory_alone_cannot_fake_success_without_runpath(self):
+        needed, exports, imports, _ = self.blobs[b"\x7fELF-recovery"]
+        self.blobs[b"\x7fELF-recovery"] = needed, exports, imports, []
+        _, unresolved = validate.check_closure(self.files, "system/bin/recovery",
+                                               ("system/lib64",), self.parse)
+        self.assertEqual(unresolved["system/bin/recovery"],
+                         ["android_memset16", "fs_mgr_mount_14"])
+
+    def test_relative_symlink_dependency_is_resolved_inside_guest(self):
+        self.files["system/lib64/pbrp/libfs_mgr.so"] = stat.S_IFLNK | 0o777, b"../pbrp/real.so"
+        self.files["system/lib64/pbrp/real.so"] = self.mode, b"\x7fELF-fs14"
+        self.assertEqual(validate.check_closure(self.files, "system/bin/recovery",
+                                                ("system/lib64",), self.parse), (set(), {}))
+
+    def test_symlink_loop_is_not_accepted_as_complete_runtime(self):
+        self.files["system/bin/loop"] = stat.S_IFLNK | 0o777, b"loop2"
+        self.files["system/bin/loop2"] = stat.S_IFLNK | 0o777, b"loop"
+        self.assertEqual(validate.check_closure(self.files, "system/bin/loop", (), self.parse),
+                         ({"system/bin/loop"}, {}))
+
+    def test_directory_symlink_is_resolved_inside_guest(self):
+        self.files["sbin"] = stat.S_IFLNK | 0o777, b"/system/bin"
+        self.assertEqual(validate.check_closure(self.files, "sbin/recovery",
+                                                ("system/lib64",), self.parse), (set(), {}))
+
+    def test_missing_symlink_target_is_reported(self):
+        # A host file must never satisfy a link missing from the guest map.
+        self.files["system/bin/missing"] = stat.S_IFLNK | 0o777, b"/etc/passwd"
+        self.assertEqual(validate.check_closure(self.files, "system/bin/missing", (), self.parse),
+                         ({"system/bin/missing"}, {}))
+
+    def test_dangling_search_candidate_does_not_hide_a_valid_fallback(self):
+        self.files["system/lib64/pbrp/libfs_mgr.so"] = stat.S_IFLNK | 0o777, b"missing.so"
+        self.files["system/lib64/libfs_mgr.so"] = self.mode, b"\x7fELF-fs14"
+        self.assertEqual(validate.check_closure(self.files, "system/bin/recovery",
+                                                ("system/lib64",), self.parse), (set(), {}))
+
+    def test_cli_checks_managers_keystore_and_packaged_vendor_services(self):
+        vendor = "vendor/bin/tee-supplicant"
+        self.files[vendor] = self.mode, b"\x7fELF-vendor"
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(sys, "argv", ["validate", "--platform-cpio", "unused", "--recovery-root", root]), \
+             patch.object(validate, "platform_files", return_value=self.files), \
+             patch.object(validate, "check_closure", return_value=(set(), {})) as closure, \
+             redirect_stdout(io.StringIO()) as output:
+            validate.main()
+        checked = {call.args[1] for call in closure.call_args_list}
+        self.assertTrue({"system/bin/hwservicemanager", "system/bin/vndservicemanager",
+                         "system/bin/keystore2", "system/bin/logd", vendor} <= checked)
+        self.assertNotIn("vendor/bin/hw/android.hardware.weaver-service.nxp", checked)
+        self.assertIn("startup imports/services, VINTF, TEE and hardware remain unvalidated", output.getvalue())
+
+    def test_cli_rejects_a_missing_core_service_even_if_primary_services_resolve(self):
+        for entry in validate.CORE_ENTRYPOINTS:
+            self.files.setdefault(entry, (self.mode, b"\x7fELF-init"))
+        del self.files["system/bin/vndservicemanager"]
+        original = validate.check_closure
+        def check(files, entry, search):
+            return original(files, entry, search, self.parse)
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(sys, "argv", ["validate", "--platform-cpio", "unused", "--recovery-root", root]), \
+             patch.object(validate, "platform_files", return_value=self.files), \
+             patch.object(validate, "check_closure", side_effect=check), \
+             redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as error:
+                validate.main()
+        self.assertEqual(error.exception.code, 1)
+        self.assertIn("FAIL system/bin/vndservicemanager", output.getvalue())
+        self.assertIn("OK dynamic ELF dependency closure", output.getvalue())
+
+    def test_cli_reports_static_entrypoints_without_claiming_closure(self):
+        for entry in validate.CORE_ENTRYPOINTS:
+            self.files.setdefault(entry, (self.mode, b"\x7fELF-static"))
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(sys, "argv", ["validate", "--platform-cpio", "unused", "--recovery-root", root]), \
+             patch.object(validate, "platform_files", return_value=self.files), \
+             patch.object(validate, "elf_is_static", return_value=True), \
+             patch.object(validate, "check_closure", return_value=(set(), {})) as closure, \
+             redirect_stdout(io.StringIO()) as output:
+            validate.main()
+        text = output.getvalue()
+        self.assertIn("STATIC system/bin/init", text)
+        self.assertIn("dynamic dependency closure not applicable", text)
+        self.assertNotIn("dynamic ELF dependency closure (not hardware boot)", text)
+        closure.assert_not_called()
+
+    def test_elf_is_static_requires_an_elf_header(self):
+        self.assertFalse(validate.elf_is_static(b"not an elf"))
+        self.assertFalse(validate.elf_is_static(b"\x7fELF"))
+
+    def test_wrong_symbol_version_does_not_satisfy_import(self):
+        self.blobs[b"\x7fELF-init"] = ["libfs_mgr.so"], set(), {"mount@FS_15"}, []
+        self.blobs[b"\x7fELF-fs15"] = [], {"mount", "mount@FS_14"}, set(), []
+        _, unresolved = validate.check_closure(self.files, "system/bin/init",
+                                               ("system/lib64",), self.parse)
+        self.assertEqual(unresolved["system/bin/init"], ["mount@FS_15"])
+
+    def test_second_library_copy_cannot_hide_a_mixed_runtime_failure(self):
+        # recovery selects private fs_mgr directly. A later stock dependency
+        # must not load another fs_mgr and hide its incompatible requirement.
+        self.blobs[b"\x7fELF-recovery"] = ["libfs_mgr.so", "fallback.so"], set(), {"fs_mgr_mount_14"}, ["/system/lib64/pbrp"]
+        self.blobs[b"\x7fELF-fallback"] = ["libfs_mgr.so"], set(), {"fs_mgr_mount_15"}, []
+        self.files["system/lib64/fallback.so"] = self.mode, b"\x7fELF-fallback"
+        _, unresolved = validate.check_closure(self.files, "system/bin/recovery",
+                                               ("system/lib64",), self.parse)
+        self.assertEqual(unresolved["system/lib64/fallback.so"], ["fs_mgr_mount_15"])
+
     def test_readelf_ifunc_exports_and_weak_imports(self):
-        dynamic = "0x1 (NEEDED) Shared library: [libc.so]\n"
+        dynamic = "0x1 (NEEDED) Shared library: [libc.so]\n0x1d (RUNPATH) Library runpath: [/system/lib64/pbrp]\n"
         symbols = (
             "1059: 00000000000d3090 72 <OS specific>: 10 GLOBAL DEFAULT 15 memcpy@@LIBC\n"
             "1060: 0000000000000000 0 FUNC GLOBAL DEFAULT UND required@LIBC (2)\n"
             "1061: 0000000000000000 0 FUNC WEAK DEFAULT UND optional\n"
+            "1062: 0000000000000040 4 FUNC GLOBAL HIDDEN 15 hidden\n"
         )
+        validate.elf_symbols.cache_clear()
         with patch.object(validate.subprocess, "check_output", side_effect=[dynamic, symbols]):
-            needed, exports, imports = validate.elf_symbols(b"test")
+            needed, exports, imports, runpath = validate.elf_symbols(b"test")
         self.assertEqual(needed, ["libc.so"])
-        self.assertEqual(exports, {"memcpy"})
-        self.assertEqual(imports, {"required"})
+        self.assertEqual(exports, {"memcpy", "memcpy@LIBC"})
+        self.assertEqual(imports, {"required@LIBC"})
+        self.assertEqual(runpath, ["/system/lib64/pbrp"])
+        validate.elf_symbols.cache_clear()
 
 
 if __name__ == "__main__":

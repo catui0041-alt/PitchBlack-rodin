@@ -14,6 +14,7 @@
 | فحوصات الـ fstab وملفات rc | ✅ مبنية على fstab الفلاشة الأصلية (mt6899) |
 | ملفات blobs الخاصة (TEE/FBE/touch) | ⚠️ **ناقصة**: تحتاج جمعها من الفلاشة (سكربت جاهز) |
 | بناء PBRP الفعلي | ⚠️ **لم يُبنَ بعد**: أول تشغيل للـ workflow قد يحتاج 1–3 محاولات |
+| مسار OrangeFox `fox_16.0` | ⚠️ **مسوّدة غير مبنية**: ملفات المنتج/الـ packer جاهزة ومُختبَرة، لكن لا بناء ولا صورة ولا فلاش |
 
 لا أقدّم هذا كـ"رِكَفِري جاهز"، بل كـ**شجرة قابلة للبناء مع أدوات مُتحقَّق منها**؛
 الخطوة الناقصة الوحيدة التي تحتاج جهازاً/بناءً هي تجربة الصورة على الهاتف.
@@ -68,7 +69,8 @@ rodin ليس جهاز recovery تقليدي:
 device/xiaomi/rodin/
 ├── BoardConfig.mk              إعدادات اللوح (قيم من دامبك)
 ├── device.mk / pb_rodin.mk      تعريف منتج PBRP ومحتوى الـ ramdisk
-├── AndroidProducts.mk          أهداف lunch (pb_rodin-eng)
+├── twrp_rodin.mk / fox_rodin.mk تعريف منتج OrangeFox وإعدادات اللوحة
+├── AndroidProducts.mk          أهداف lunch (pb_rodin-eng و twrp_rodin-bp2a-eng)
 ├── vendorsetup.sh
 ├── recovery/root/              fstab + twrp.flags + init rc + first_stage
 ├── prebuilt/                   مخرجات الاستخراج (kernel, dtb, vendor_ramdisk00, stock vendor_boot)
@@ -79,8 +81,11 @@ device/xiaomi/rodin/
     ├── vendor_ramdisk.py       فكّ lz4 + قراءة cpio ببايثون خالص (بدون tools)
     ├── collect-blobs.sh        جمع الـ blobs + الوحدات (+ --check)
     ├── import-aosp-vendor-boot.sh  استيراد platform الـ AOSP + bootconfig من روم
-    └── make-vendor-boot.sh     تجميع أربع صور (HOS/AOSP × AVB) + حماية الحجم
-.github/workflows/pbrp-build.yml  البناء السحابي
+    ├── make-vendor-boot.sh     تجميع أربع صور (HOS/AOSP × AVB) + حماية الحجم
+    └── make-orangefox-vendor-boot.sh  تجميع vendor_boot لـ OrangeFox
+.github/workflows/pbrp-build.yml      البناء السحابي لـ PBRP
+.github/workflows/orangefox-build.yml البناء السحابي لـ OrangeFox (تشغيل يدوي فقط)
+.github/actionlint.yaml          تعريف labels الخاصة بـ Avrea لـ actionlint
 bash tools/setup-swap.sh         swap للـ CI
 docs/                             ملاحظات rodin + البناء والفلاش
 ```
@@ -114,6 +119,44 @@ git push -u origin main
 ثم من تبويب Actions: `Build PBRP for rodin` → Run workflow
 (الفرع الافتراضي `android-14.0`). بعد ~1–3 ساعات ينزل
 `vendor_boot-rodin.img` في الـ artifacts.
+
+### 3.1) مسار OrangeFox (اختياري، غير مُثبت على العتاد)
+
+المسار الرسمي هو `fox_16.0` من OrangeFox (قاعدة AOSP 16، وإصدار المصدر
+**R12.0** وليس R12.1). الـ workflow `Build OrangeFox for rodin` يعمل بتشغيل
+يدوي فقط، ويُثبّت commits الـ manifest و`bootable/recovery` و`build/make` و
+`build/soong` و`vendor/twrp` و`vendor/recovery` قبل البناء:
+
+**Avrea (أسرع):** الـ runner الافتراضي هو
+`avrea-ubuntu-latest-16-vcpu` (64 GB RAM، بسعر \$0.032/دقيقة حسب صفحة
+Avrea). لتشغيله:
+
+1. سجّل الدخول إلى <https://console.avrea.com> وثبّت **Avrea GitHub App**
+   على هذا المستودع أو على المؤسسة المالكة له.
+2. اترك الـ workflow في `.github/workflows/` — GitHub هو من يجدول التشغيل،
+   وAvrea ينفّذه على عتاده.
+3. اختياري: فعّل Git checkout acceleration والـ cache المجاور للـ runner.
+
+إن لم يكن الـ App مثبّتاً على المستودع سيبقى الـ job في قائمة الانتظار ولن
+يبدأ شيء. عندها اختر `ubuntu-24.04` من قائمة `runner` للرجوع إلى GitHub.
+خيار `build_jobs=0` يضبط عدد المهام تلقائياً على `nproc` (بحد أقصى 24).
+القرص الافتراضي للـ runner غير موثّق؛ إن رفض فحص السعة (55 GiB) فاختر
+`avrea-disk-ofox-200gb` من قائمة `disk` (قرص 200 GB بسعر \$0.50/GB/شهر،
+أي نحو \$100/شهر متناسباً مع مدة التوفير). هذا الخيار صريح ولا يُفعّل تلقائياً.
+انتبه: تشغيل `workflow_dispatch` ينسخ القرص المنشور ثم يتجاهل التغييرات، لذلك
+القرص يوفّر السعة أثناء التشغيل فقط ولا يحفظ شجرة البناء بين التشغيلات؛
+`actions/cache` هو ما يحفظ ccache بينها.
+
+```
+lunch twrp_rodin-bp2a-eng
+mka vendorbootimage avbtool
+bash device/xiaomi/rodin/tools/make-orangefox-vendor-boot.sh
+```
+
+الناتج `vendor_boot-rodin-orangefox-AVB-ENABLED.img` يحتفظ بـ platform
+الفلاشة الأصلية و DTB وغلاف AVB، ويستبدل جزئية الـ recovery فقط. المنتج
+يستخدم `PRODUCT_SHIPPING_API_LEVEL := 35` المقاس من `prop.default` الأصلي.
+لا صورة من هذا المسار مُعتمدة للفلاش، والاختبار على العتاد ما زال مطلوباً.
 
 ### 4) الفلاش
 

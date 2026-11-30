@@ -1,11 +1,15 @@
 #
-# PitchBlack Recovery Project (PBRP) — board configuration
+# Recovery board configuration — PBRP and OrangeFox
 # Device: POCO X7 Pro / Redmi Turbo 4 (rodin), MediaTek MT6899
 #
 # Every numeric value below was read from the device's own stock firmware
 # images (boot.img / vendor_boot.img / super.img layout) and cross-checked
 # against the public LineageOS rodin device tree.
 # See docs/RODIN-NOTES.md for the provenance of each group of values.
+#
+# The OrangeFox-only board flags live in fox_rodin.mk, included at the end;
+# the PBRP product is still pb_rodin.mk and the OrangeFox product is
+# twrp_rodin.mk. Neither product imports the other's prebuilts or patches.
 #
 # SPDX-License-Identifier: Apache-2.0
 #
@@ -40,6 +44,7 @@ BUILD_BROKEN_ELF_PREBUILT_PRODUCT_COPY_FILES := true
 # rodin does not boot a standalone recovery.img: the recovery ramdisk is
 # delivered inside the vendor_boot image (see docs/RODIN-NOTES.md).
 TARGET_NO_RECOVERY := true
+TARGET_OTA_ASSERT_DEVICE := rodin
 TARGET_RECOVERY_PIXEL_FORMAT := RGBX_8888
 TARGET_RECOVERY_FSTAB := $(DEVICE_PATH)/recovery/root/system/etc/recovery.fstab
 TARGET_USERIMAGES_USE_EXT4 := true
@@ -193,11 +198,17 @@ TW_USE_FSCRYPT_POLICY := 2
 TARGET_USES_LOGD := true
 TWRP_INCLUDE_LOGCAT := true
 
-# Uncomment once the first build boots and the panel survives screen blanking.
-# TW_DRM_BLANK_KEEP_PIPELINE := true
+# TW_DRM_BLANK_KEEP_PIPELINE is not implemented in the pinned fox_16.0
+# build/soong or minuitwrp/graphics_drm.cpp. It is not a build flag we can turn
+# on here; it requires an independent implementation plus a measured panel
+# failure. Keep the stock blanktimer state machine until then.
 
 PRODUCT_SOONG_NAMESPACES += $(DEVICE_PATH)
 
 # Blob set (KeyMint / Weaver / touch / haptics) extracted from the stock ROM.
 # The tree still configures without it, the recovery is just incomplete.
 -include $(DEVICE_PATH)/proprietary/BoardConfigVendor.mk
+
+# OrangeFox-only board flags. Kept in a separate file so the PBRP product can
+# still be configured from the same board values.
+-include $(DEVICE_PATH)/fox_rodin.mk

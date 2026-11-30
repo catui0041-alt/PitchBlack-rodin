@@ -1,8 +1,8 @@
 # proprietary/ — where the recovered ROM blobs live
 
-This directory is empty on purpose. It is populated with the binaries that the
-stock ROM ships and that recovery needs, and the copy rules in
-`vendor-blobs.mk` pick up whatever is present.
+This directory is populated. The current copy inventory has 40 listed inputs
+and three MiTEE `.ta` files (checked 2026-11-02). `vendor-blobs.mk` skips missing
+inputs; a successful build or a zero-missing inventory is **not** runtime proof.
 
 ## Why they are needed
 
@@ -12,29 +12,50 @@ Both are vendor binaries that are not built from the recovery sources.
 
 ## How to fill this directory
 
-The file list lives in `vendor-blobs.mk` and the helper reads it from there, so
-the two never drift apart.
+The helper reads the path/remap lists from `vendor-blobs.mk`. TA files are copied
+separately because the makefile expands the TA directory with a wildcard.
+Use only your independently verified matching firmware region and revision.
+The helper cannot authenticate a dump; never mix `WOJMIXM` and `WOJCNXM`.
 
 ```bash
 # what is present / missing right now
 tools/collect-blobs.sh --check
 
-# Option A — from your own firmware dump (recommended)
+# From your own matching firmware dump (changes local inputs)
 tools/collect-blobs.sh --from-dump /path/to/extracted/rom
-
-# Option B — reuse the community OrangeFox port for this board
-tools/collect-blobs.sh --from-orangefox
 ```
 
-Option B clones the public port, copies its `proprietary/` tree (plus its
-recovery modules when it has them) and prints what it did. Attribution and
-licensing notes are in `docs/RODIN-NOTES.md`; keep the credit if you publish
-your tree.
+Community ports are design references only. `--from-orangefox` and `--ref` now
+fail before cloning or copying; an existing ignored `.collect-cache` is untouched.
+The synthetic collector tests do not import real firmware or community binaries.
+
+## Outstanding runtime gates
+
+* The six packaged TEE/touch binaries lack service definitions in the audited
+  historical startup graph. Do not activate them with guessed labels/permissions.
+* TouchReport contains absolute `/odm/lib64` dlopen paths, while the copy rules
+  install its libraries under `/system/lib64/rodin-touch`. Embedded RUNPATH does
+  not rewrite an absolute dlopen request; `touch/lib64` is also outside the
+  current private-runtime search path.
+* Cached KeyMint/Weaver still lack `libtrusty.so`/`android.system.suspend-V1-ndk.so`
+  respectively, and vendor C++ ABI requirements remain unresolved. This describes
+  an older actual cpio, not a newly built candidate or every file in this folder.
+* Three TAs at `/vendor/mitee/ta` do not certify complete UUID coverage, signed-TA
+  acceptance, rollback state or persistent-store access. Preserve original MiTEE
+  paths; never redirect/reset secure storage just to make a startup check pass.
+* VINTF placement must match the actual selected manager API: stock recovery
+  reads `/system/etc/vintf`, unlike ordinary Android VINTF. Do not call stock
+  `/system` device fragments malformed or assume `/vendor` fragments are visible.
+
+Evidence and the proposed ownership gates are recorded in
+`.planning/reviews/rodin-vintf-tee-touch-REVIEW.md` and
+`.planning/reviews/rodin-second-stage-CONTRACT.md` at the repository root.
 
 ## Notes
 
 * Paths here mirror the ROM layout (`odm/...`, `vendor/...`).
-* Missing files are skipped silently by `vendor-blobs.mk`; check the build log of
-  a first boot to see which HALs failed to start if a feature is missing.
-* Do not commit files you do not have the right to redistribute if you publish
-  the tree; a private repo is fine, a public one is your call to make.
+* Check actual packed modes, owners, symlinks, ELF closure, dlopen paths, imported
+  service definitions and device-node access before proposing a hardware test.
+  Host `/sdcard` modes alone do not describe mkbootfs output.
+* Do not redistribute files without permission; a private repository does not
+  itself grant redistribution rights. FBE, touch and hardware boot remain unproven.

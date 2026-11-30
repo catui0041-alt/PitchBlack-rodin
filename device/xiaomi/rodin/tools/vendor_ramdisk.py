@@ -20,8 +20,8 @@ Commands
     vendor_ramdisk.py info   prebuilt/vendor_ramdisk00
 
 Extraction is what `device.mk` expects: anything matching `prebuilt/modules/*.ko`
-is packaged into the recovery ramdisk and loaded by
-`recovery/root/system/bin/load-touch-modules.sh`.
+is packaged into the recovery ramdisk. The recovery loader is disabled and fails
+closed even if invoked manually; extraction is not compatibility or boot proof.
 """
 
 import argparse
@@ -222,8 +222,8 @@ def cmd_extract(args):
     if args.report == "missing":
         missing = [m for m in RECOVERY_MODULES if m not in available]
         if missing:
-            print("\nnot present in this ramdisk (normal if the ROM ships them "
-                  "differently, e.g. patched builds for the Global firmware):")
+            print("\nnot present in this ramdisk; inspect matching firmware inputs "
+                  "without inferring module compatibility:")
             for name in missing:
                 print("   %s" % name)
         else:

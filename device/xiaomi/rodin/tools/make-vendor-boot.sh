@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# make-vendor-boot.sh — assemble the flashable vendor_boot images for rodin.
+# make-vendor-boot.sh — assemble experimental vendor_boot images for rodin.
 #
 # Run this after the Android build produced the recovery root. It produces the
 # four release images this device needs:
@@ -22,10 +22,10 @@
 #
 # The platform fragment is the firmware's own prebuilt/vendor_ramdisk00, kept
 # verbatim and only recompressed (Zstandard level 19 instead of the LZ4 it ships
-# with). It is the first-stage Android environment that both normal boot and
-# recovery boot run against, so it is never pruned: doing that left the first
-# stage without files the stock image expects and the device sat on the boot
-# logo. The recovery fragment stays LZ4, the compression stock uses for it.
+# with). Preserving every platform file is the current experimental design,
+# not a proven device requirement or a proven explanation of the earlier hang.
+# Early boot also depends on the matching generic ramdisk in init_boot, which
+# has not been audited here. Release recovery stays LZ4, as stock uses for it.
 #
 # Every profile packs: platform fragment + PBRP recovery fragment + stock DTB,
 # and signs the result with an unsigned AVB hash footer -- the same shape the
@@ -53,10 +53,9 @@ AVB_FOOTER_RESERVE=69632
 # The ramdisk table, page alignment and the bootconfig section sit between the
 # last ramdisk byte and the end of the partition.
 ALIGNMENT_RESERVE=$((16 * 1024))
-# The practical ceiling for the two vendor ramdisks together. The stock image is
-# 43.4 MiB; a 65.0 MiB snowflake bootlooped and a 59.4 MiB one hung on the boot
-# logo. The proven layout for this board stays under 62 MB, with the platform
-# recompressed as zstd and the recovery fragment kept LZ4.
+# Protective size guard informed by prior failures and maintainer-reported
+# layouts. It is not a measured hardware boundary or proof that a smaller image
+# boots; the old tests changed runtime contents as well as compressed size.
 COMBINED_RAMDISK_LIMIT=62000000
 OUT="${OUT_DIR:-${TOP_DIR}/out}"
 PRODUCT_OUT="${OUT}/target/product/rodin"
@@ -103,6 +102,7 @@ WANT_AOSP=0
 if [[ "${PROFILE}" == "hos" || "${PROFILE}" == "all" ]]; then WANT_HOS=1; fi
 if [[ "${PROFILE}" == "aosp" || "${PROFILE}" == "all" ]]; then
     if [[ -f "${AOSP_PLATFORM_RAMDISK}" ]]; then
+        [[ -f "${AOSP_STOCK_IMAGE}" ]] || die "AOSP platform has no matching AOSP vendor_boot baseline; refusing to use the HOS image"
         WANT_AOSP=1
     elif [[ "${PROFILE}" == "aosp" ]]; then
         die "the AOSP profile needs ${AOSP_PLATFORM_RAMDISK}.
@@ -121,6 +121,10 @@ MKBOOTFS="${HOST_BIN}/mkbootfs"
 command -v lz4 >/dev/null 2>&1 || die "lz4 is required (apt install liblz4-tool)"
 command -v zstd >/dev/null 2>&1 || die "zstd is required (apt install zstd)"
 command -v cpio >/dev/null 2>&1 || die "cpio is required (apt install cpio)"
+if (( DIAGNOSTICS )); then
+    command -v patchelf >/dev/null 2>&1 || die "patchelf is required for the embedded private RUNPATH"
+    command -v readelf >/dev/null 2>&1 || die "readelf is required for recovery runtime checks"
+fi
 AVBTOOL="${HOST_BIN}/avbtool"
 if [[ "${SIGN}" == "1" ]]; then
     [[ -x "${AVBTOOL}" ]] || die "missing ${AVBTOOL}; build avbtool first (mka avbtool)"
@@ -129,10 +133,21 @@ fi
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
 
+# Never trim, rewrite fstabs or patch ELFs in the Android build's input root.
+# All profiles start from this disposable copy. Keep every output private until
+# requested profile packing/checks succeed (including ISOLATED validation); a failed
+# diagnostic must not leave apparently successful legacy images for upload.
+BUILD_RECOVERY_ROOT="${RECOVERY_ROOT}"
+cp -a "${BUILD_RECOVERY_ROOT}" "${WORK}/recovery-root"
+RECOVERY_ROOT="${WORK}/recovery-root"
+PUBLISH_DIR="${OUT_DIR_IMAGES}"
+OUT_DIR_IMAGES="${WORK}/images"
+mkdir -p "${OUT_DIR_IMAGES}"
+
 # --------------------------------------------------------- recovery ramdisk
-# Paths PBRP ships that this recovery never needs. Removing them is what keeps
-# platform+recovery under COMBINED_RAMDISK_LIMIT; the checks below stop the
-# trim from ever taking something recovery runs.
+# Current trim inventory for the protective combined-ramdisk budget. The named
+# essentials below are only a subset: complete service/helper/dlopen coverage
+# remains a separate gate, not something this existence check can certify.
 RECOVERY_LANGUAGES_KEEP=en.xml
 RECOVERY_TRIM_PATHS="
 twres/fonts/DroidSansFallback.ttf
@@ -142,7 +157,6 @@ twres/fonts/OFL.txt
 system/bin/magiskboot
 system/bin/bash
 system/bin/nano
-vendor/lib64/libclang_rt.ubsan_standalone-aarch64-android.so
 ramdisk-files.txt
 ramdisk-files.sha256sum
 "
@@ -193,7 +207,7 @@ done
 
 shadowed=""
 for f in ${FORBIDDEN_RECOVERY_PATHS}; do
-    [[ -e "${RECOVERY_ROOT}/${f}" ]] && shadowed="${shadowed} ${f}"
+    [[ -e "${RECOVERY_ROOT}/${f}" || -L "${RECOVERY_ROOT}/${f}" ]] && shadowed="${shadowed} ${f}"
 done
 if [[ -n "${shadowed}" ]]; then
     if (( WANT_HOS )); then
@@ -212,8 +226,7 @@ if (( MODULES > 7 )); then
     die "the recovery fragment carries ${MODULES} modules; expected at most 7"
 fi
 
-# Always pack recovery/root here, never the build's own fragment: the trim runs
-# on this root, and the build's copy still carries everything that was cut.
+# Always pack the staged root here, never the build's own fragment or input root.
 BUILD_FRAGMENT="${PRODUCT_OUT}/obj/PACKAGING/vendor_ramdisk_fragments_intermediates/recovery.cpio.lz4"
 if [[ -s "${BUILD_FRAGMENT}" ]]; then
     printf '   build fragment (untrimmed, not used): %s bytes\n' "$(stat -c %s "${BUILD_FRAGMENT}")"
@@ -234,16 +247,17 @@ pack_recovery() {
 # all, and its sepolicy and plat_file_contexts are byte-identical to the
 # platform's. PBRP's fragment instead carries an Android 14 system/bin/init,
 # sepolicy, contexts, prop.default and linker over an Android 15 platform.
-# Removing the paths the platform owns makes the concatenation behave like
-# stock for first-stage init and for every process that runs during a normal
-# boot. Used by the diagnostics ladder, not by the release yet.
+# Removing these paths retains stock recovery second-stage init and common
+# libraries. The generic /init normally comes from init_boot, loaded last;
+# its exact bytes and the device's fragment selection still need auditing.
+# Used by the diagnostics ladder, not by the release yet.
 #
 # The recovery payload itself is kept even where the platform ships a copy:
 # the platform fragment is also where the stock recovery lives (it carries
 # system/bin/recovery, fastbootd, adbd, toybox and the res/ images), so a blind
 # "platform wins" rule would replace PBRP with the stock recovery. Nothing in
-# this list is read during a normal boot: init only starts the recovery UI when
-# misc says boot-recovery.
+# this keep-list is a normal-boot compatibility guarantee. The matching generic
+# init, boot arguments and selected vendor fragments must also be verified.
 RECOVERY_OWNED_PATHS="
 init.recovery.*
 res/*
@@ -293,11 +307,12 @@ RECOVERY_SIZE="$(stat -c %s "${WORK}/recovery.lz4")"
 
 # ------------------------------------------------------- platform ramdisk
 # The platform fragment is the firmware's own vendor_ramdisk00, kept byte for
-# byte: it is the first-stage Android environment both normal boot and recovery
-# boot run against -- init, linker64, libs, the VINTF manifests, the firmware
+# byte: it carries early-boot support and stock recovery second-stage userspace
+# -- init, linker64, libs, the VINTF manifests, the firmware
 # fstab (with mi_ext and the 25 overlay mounts) and all 244 kernel modules. It
-# used to be pruned here to make room, and that is what left the phone on the
-# boot logo: the first stage then ran with files the stock image expects.
+# used to be pruned here to make room. Those images failed, but pruning alone
+# has not been established as the hardware cause. Other ports selectively
+# remove stock-recovery userspace; our architecture remains under review.
 #
 # The stock blob is LZ4 (29 MiB). Decompressing it and recompressing the same
 # cpio with Zstandard level 19 gives ~17 MiB with no content change at all, and
@@ -401,7 +416,7 @@ build_image() {
     local combined budget content
     combined=$(( $(stat -c %s "${platform}") + $(stat -c %s "${recovery}") ))
     printf '   combined vendor ramdisk: %s bytes (limit %s)\n' "${combined}" "${COMBINED_RAMDISK_LIMIT}"
-    (( combined < COMBINED_RAMDISK_LIMIT )) || die "platform + recovery ramdisks are ${combined} bytes; this board stops booting at ${COMBINED_RAMDISK_LIMIT}. Trim the recovery payload instead of shrinking the partition budget."
+    (( combined < COMBINED_RAMDISK_LIMIT )) || die "platform + recovery ramdisks are ${combined} bytes; exceeds the protective ${COMBINED_RAMDISK_LIMIT}-byte guard (not a proven hardware boundary). Review the payload instead of shrinking the partition budget."
 
     budget=$((PARTITION_SIZE - $(stat -c %s "${platform}") - \
               $(stat -c %s "${DTB}") - AVB_FOOTER_RESERVE - ALIGNMENT_RESERVE))
@@ -421,14 +436,14 @@ build_image() {
         (( content <= PARTITION_SIZE - AVB_FOOTER_RESERVE )) || \
             die "the assembled image is ${content} bytes; avbtool needs ${AVB_FOOTER_RESERVE} bytes of room for its footer"
         # No --algorithm and no --key on purpose: the stock image is an unsigned
-        # hash footer (algorithm NONE, 704-byte vbmeta) and this bootloader has
-        # only ever accepted that shape. A test-key signature is a different
+        # hash footer (algorithm NONE, 704-byte vbmeta). Preserve that baseline shape;
+        # acceptance of a test-key signature has not been verified. It is a different
         # 2112-byte vbmeta with a public key the device does not know.
         #
         # The fingerprint property is the one the stock image carries. It is
         # read back out of the stock footer instead of from this build: the
-        # PBRP tree builds as Redmi/rodin/rodin:...OS3.0.303.0.WOJCNXM (a
-        # Chinese revision) while the platform fragment, the DTB and the
+        # PBRP tree previously built as Redmi/rodin/rodin:...OS3.0.303.0.WOJCNXM
+        # (a Chinese revision) while the platform fragment, the DTB and the
         # vbmeta chain on the device are the global OS3.0.302.0.WOJMIXM ones.
         # Copying the firmware's own value keeps an image from mixing regions,
         # which is the one thing that must never happen here.
@@ -436,8 +451,10 @@ build_image() {
         local -a avb_args=()
         fingerprint="$(python3 "${SCRIPT_DIR}/vendor_boot_tool.py" avb-prop \
             "${stock}" com.android.build.vendor_boot.fingerprint 2>/dev/null || true)"
-        if [[ -z "${fingerprint}" && -s "${PRODUCT_OUT}/build_fingerprint.txt" ]]; then
-            fingerprint="$(cat "${PRODUCT_OUT}/build_fingerprint.txt")"
+        # Never fall back to this recovery build's identity (or another ROM's
+        # identity). A baseline without this optional property leaves it absent.
+        if [[ "${stock}" == "${STOCK_IMAGE}" && -z "${fingerprint}" ]]; then
+            die "the HOS baseline has no readable vendor_boot fingerprint; refusing a guessed firmware identity"
         fi
         if [[ -n "${fingerprint}" ]]; then
             printf '   AVB fingerprint: %s\n' "${fingerprint}"
@@ -496,28 +513,28 @@ if (( WANT_HOS )); then
 fi
 
 # ------------------------------------------------ diagnostics for the hardware
-# Five extra images, each differing from the release in one variable, so a hang
-# on a real device can be attributed instead of guessed at:
+# Controls plus an experimental private-runtime candidate. Comparisons help
+# narrow hypotheses, but a hang alone does not prove a single cause:
 #
 #   DIAG-CONTROL-stock
-#       the stock image, byte for byte. If this hangs, the flash command, the
-#       slot or the partition name is wrong -- not the build.
+#       the stock image, byte for byte; checks the baseline and flash procedure.
 #   DIAG-ZSTD-STOCKRECOVERY
-#       our zstd platform fragment + the *stock* recovery fragment. If this
-#       hangs, the platform recompression (or the vbmeta shape) is the cause.
+#       our zstd platform fragment + the stock recovery fragment, with a rebuilt
+#       footer. A failure here needs comparison with CONTROL and device logs.
 #   DIAG-STOCKPLATFORM-PBRP
 #       the stock LZ4 platform fragment kept untouched + the PBRP recovery
-#       fragment recompressed with zstd. If this hangs, the PBRP fragment is
-#       the cause; if it boots, the zstd platform is.
+#       fragment recompressed with zstd; changes both payload and its codec.
 #   DIAG-STOCKPLATFORM-PBRP-CLEAN
 #       the same pair, but every path the platform fragment already provides
 #       (system/bin/init, sepolicy, the *_contexts files, ...) is removed from
 #       the recovery fragment first, which is how the stock recovery fragment
-#       is arranged. If PBRP hangs and this boots, the override is the cause.
+#       is arranged. Known mixed-library ABI problem: not a release candidate.
 #   DIAG-ZSTD-PBRP-CLEAN
 #       the release shape with the cleaned fragment: zstd platform + cleaned
-#       recovery. This is what a release would look like if the override is the
-#       cause, so it is the fourth hardware test and the candidate to ship.
+#       recovery. Also a control with the known mixed-library ABI problem.
+#   DIAG-ZSTD-PBRP-ISOLATED
+#       private PBRP libraries with embedded RUNPATH, stock first-stage files.
+#       Requires artifact review and hardware validation before any release.
 #
 # The recovery fragment has to be repacked for the last three images because the
 # stock platform (29.2 MB) plus the LZ4 recovery fragment (37.4 MB) no longer
@@ -558,9 +575,7 @@ if (( WANT_HOS && DIAGNOSTICS )); then
         "${STOCK_IMAGE}" "${PLATFORM_RAMDISK}" "${WORK}/recovery-clean.zst" ""
     built+=("${OUT_DIR_IMAGES}/vendor_boot-rodin-DIAG-STOCKPLATFORM-PBRP-CLEAN.img")
 
-    # Fifth image: the shape the release would take if the override is the
-    # cause -- our zstd platform plus the cleaned recovery fragment. Test it
-    # only after images 2 and 4 have both booted.
+    # Fifth control: known mixed-library ABI issue; not a suggested flash test.
     build_image "${OUT_DIR_IMAGES}/vendor_boot-rodin-DIAG-ZSTD-PBRP-CLEAN.img" \
         "${STOCK_IMAGE}" "${WORK}/platform-HOS-AVB-ENABLED" "${WORK}/recovery-clean.zst" ""
     built+=("${OUT_DIR_IMAGES}/vendor_boot-rodin-DIAG-ZSTD-PBRP-CLEAN.img")
@@ -573,6 +588,7 @@ if (( WANT_HOS && DIAGNOSTICS )); then
     cp -a "${RECOVERY_ROOT}" "${WORK}/recovery-isolated"
     python3 "${SCRIPT_DIR}/isolate-recovery-runtime.py" "${WORK}/recovery-isolated"
     strip_platform_owned "${WORK}/recovery-isolated" "${PLATFORM_RAMDISK}"
+    python3 "${SCRIPT_DIR}/isolate-recovery-runtime.py" --patch-retained "${WORK}/recovery-isolated"
     python3 "${SCRIPT_DIR}/validate-recovery-runtime.py" \
         --platform-cpio "${WORK}/platform-for-strip.cpio" \
         --recovery-root "${WORK}/recovery-isolated"
@@ -619,21 +635,30 @@ fi
 # existing docs, scripts and the workflow's single-image path keep working.
 hos_default="${OUT_DIR_IMAGES}/vendor_boot-rodin-HOS-AVB-ENABLED.img"
 OUT_IMAGE="${OUT_DIR_IMAGES}/vendor_boot-rodin.img"
-if [[ -f "${hos_default}" ]]; then
+if (( WANT_HOS )) && [[ -f "${hos_default}" ]]; then
     cp -f "${hos_default}" "${OUT_IMAGE}"
     ( cd "$(dirname "${OUT_IMAGE}")" && sha256sum "$(basename "${OUT_IMAGE}")" > "$(basename "${OUT_IMAGE}").sha256" )
+    built+=("${OUT_IMAGE}")
 fi
 
 if (( ${#built[@]} )); then
     ( cd "${OUT_DIR_IMAGES}" && sha256sum $(for f in "${built[@]}"; do basename "$f"; done) \
         > RODIN-SHA256SUMS.txt )
+    # Do not delete unrelated/stale user outputs. Publish only this successful
+    # invocation's images and checksums, never a pre-existing HOS alias.
+    mkdir -p "${PUBLISH_DIR}"
+    for f in "${built[@]}"; do
+        cp -f "${f}" "${PUBLISH_DIR}/$(basename "${f}")"
+        cp -f "${f}.sha256" "${PUBLISH_DIR}/$(basename "${f}").sha256"
+    done
+    cp -f "${OUT_DIR_IMAGES}/RODIN-SHA256SUMS.txt" "${PUBLISH_DIR}/RODIN-SHA256SUMS.txt"
 fi
 
 echo
 echo "== done"
+echo "   outputs published to ${PUBLISH_DIR}"
 for f in "${built[@]}"; do
     printf '   %-56s %s bytes\n' "$(basename "$f")" "$(stat -c %s "$f")"
 done
-echo "   flash : fastboot flash vendor_boot_a <image>.img"
-echo "           fastboot reboot recovery"
-echo "   revert: fastboot flash vendor_boot_a ${STOCK_IMAGE}"
+echo "   experimental output only; no image is hardware-approved by this script"
+echo "   known-working matching stock rollback: ${STOCK_IMAGE}"

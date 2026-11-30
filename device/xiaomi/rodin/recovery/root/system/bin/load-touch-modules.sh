@@ -1,21 +1,14 @@
 #!/system/bin/sh
-# Loads the recovery-only kernel modules for rodin.
-# These modules are needed for the touchscreen and the haptic motor to work
-# inside recovery; the display and storage modules come from the stock vendor
-# ramdisk that is packed into vendor_boot.
-#
-# Module order matters: the vendor touch driver must be loaded before the
-# per-panel driver.
-MODDIR=/lib/modules
+# Diagnostic-only until a recovery-specific module design is validated.
+# The local Global SCP/Goodix/FocalTech binaries are unmodified. Their SCP path
+# requires firmware/reserved memory not yet verified in recovery. insmod can
+# panic the kernel before it returns, so neither error logging nor a vermagic
+# check is an adequate safety gate. Keep stock first-stage module loading intact.
+LOG="${RODIN_MODULE_LOG:-/tmp/rodin-module-load.log}"
+mkdir -p "$(dirname "${LOG}")"
+echo "Recovery module startup blocked, kernel: $(uname -r)" > "${LOG}"
 
-load() {
-    if [ -f "${MODDIR}/$1.ko" ]; then
-        insmod "${MODDIR}/$1.ko" 2>/dev/null
-    fi
-}
-
-for mod in scp xiaomi_touch_rodin focaltech_touch_rodin goodix_core_rodin si_haptic; do
-    load "${mod}"
-done
-
-exit 0
+echo "BLOCKED: SCP/touch prerequisites and module dependencies are unverified." >> "${LOG}"
+echo "No recovery-only modules were loaded; touch/haptics remain unvalidated." >> "${LOG}"
+echo "rodin recovery module loading is blocked; see ${LOG}" >&2
+exit 1

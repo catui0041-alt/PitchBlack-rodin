@@ -1,36 +1,39 @@
 # prebuilt/ — binaries taken from the stock firmware
 
-Everything here is produced by `tools/extract-prebuilts.sh` from a stock
-firmware dump of **the exact firmware revision installed on the device**. Do not
+Stock image/PLATFORM/DTB inputs are extracted from a firmware dump. Recovery
+modules and the historical kernel below have separate, older provenance; do not
+assume every prebuilt was extracted together. Use **the exact firmware revision
+installed on the device**. Do not
 reuse a dump from another revision and expect video/touch/storage to behave;
 regenerate it after every firmware update.
 
 ## Which region *and revision* are these from? (measured, not assumed)
 
-Measured on 2026-10-09 against the `vendor_boot` the device actually boots, and
-cross-checked against the copy committed here:
+The recorded 2026-10-09 baseline was cross-checked against the committed copy.
+The tester's **current** installed revision/active slot still needs confirmation:
 
-* `sha256(vendor_boot_stock.img)` = `d6921924...9aa85f60`, fingerprint
-  `POCO/rodin_global/rodin:15/AP3A.240905.015.A2/OS3.0.302.0.WOJMIXM:user/release-keys`,
-  Android 15, security patch 2026-08-01 — **global (MIXM)**; there is no
+* `sha256(vendor_boot_stock.img)` = `d6921924...9aa85f60`; the AVB footer and
+  PLATFORM `prop.default` declare
+  `alps/hal_mgvi_64_64only_armv82/mgvi_64_64only_armv82:15/AP3A.240905.015.A2/OS3.0.302.0.WOJMIXM:user/release-keys`.
+  Earlier documentation incorrectly attributed the POCO fingerprint to this
+  footer; the supplied sibling root vbmeta carries POCO fingerprints for dtbo
+  and odm separately.
+  Android 15, recorded security patch 2026-08-01 — **global (MIXM)**; there is no
   `WOJCNXM` token anywhere in the image.
 * The platform ramdisk here is 29,241,054 bytes: 749 entries and **244 kernel
   modules, every one of them built for kernel `6.6.118-android15-8-g461cf67b3067`**.
 
 The baseline before this one was `f3e58747...e25177` (`OS3.0.8.0.WOJMIXM`,
 kernel `6.6.89-android15-8-g03fb7c87b0b5`, platform 29,231,353 bytes). A build
-made from it looped on a device running OS3.0.302.0: the kernel refuses any
-module whose vermagic differs, first-stage init never mounts storage, and the
-phone resets right after the logo with nothing on screen. The rule is
-measurable, not folklore — the reference port states it too ("the 244 type-1
-platform kernel modules of Global OS3.0.301.0.WOJMIXM differ from CN
-OS3.0.303.0.WOJCNXM; the DTB, fstab, first-stage init, SELinux data and the
-type-2 stock recovery fragment are the same, but the **type-1 fragment cannot
-be used across them**").
+made from it reportedly looped on OS3.0.302.0. That does not prove a live module
+rejection or first-stage panic: logs were not available, and release-string
+differences alone are inconclusive under MODVERSIONS. Matching region/revision
+is still required; external unified-region claims do not permit substitutions.
 
 Consequence: this build keeps the platform ramdisk, DTB and cmdline the device
-already boots, so flashing it changes only the recovery ramdisk — but **only**
-for the revision the dump came from. On any other firmware revision, extract
+was recorded using. This is an experimental preservation profile, **not** proof
+that normal boot is unchanged: generic `/init` normally comes from `init_boot`,
+and actual bootloader fragment selection is still unaudited. On another revision, extract
 again first: `tools/extract-prebuilts.sh`, or pull the type-1 fragment out of
 that revision's `vendor_boot.img` with
 `tools/vendor_boot_tool.py extract-ramdisk --type 1 --out prebuilt/vendor_ramdisk00`.
@@ -41,11 +44,19 @@ they belong to different kernels.
 | File | Size (global MIXM package dump) | What it is |
 |---|---|---|
 | `kernel` | 17,184,688 | Kernel from `boot.img` of the *previous* revision (lz4 legacy, kernel 6.6.89). Nothing in the build packs it — treat it as historical, and refresh it from a dump if you need it for tooling. |
-| `vendor_ramdisk00` | 29,241,054 | The stock **platform** vendor ramdisk (first-stage init + 244 MediaTek modules for kernel 6.6.118). Kept verbatim and only recompressed with `zstd -19` (~17.35 MB); never rebuilt from source and never pruned. |
+| `vendor_ramdisk00` | 29,241,054 | Stock **PLATFORM** support, recovery second-stage userspace and 244 MediaTek modules with a 6.6.118 release string. The current AVB-enabled preservation profile only recompresses the cpio; AVB-disabled variants rewrite fstabs. Full preservation is experimental, not a proven requirement. |
 | `dtb/mt6899-rodin.dtb` | 444,841 | Bare device tree (FDT) for this board. `BOARD_PREBUILT_DTBIMAGE_DIR` points here. |
 | `dtb/mt6899-rodin.dtb.mtk-wrapped` | 444,905 | Same DTB with MediaTek's 64-byte wrapper, kept for comparison. |
 | `vendor_boot_stock.img` | 67,108,864 | Untouched stock `vendor_boot`. **This is the rollback image** — never delete it. |
-| `modules/*.ko` | — | Optional. Recovery-only kernel modules (touch/haptics). The seven files here are built for kernel `6.6.89`, so they cannot load on a `6.6.118` device. See below. |
+| `modules/*.ko` | — | Seven unmodified recovery inputs with a `6.6.89` release string. Compatibility/initialization is unverified; recovery loading is disabled. See below. |
+| `init_boot.img` | not committed | Supplied externally and inspected read-only; Android 16 generic payload conflicts with Android 15 AVB properties. Matching installed/stock identity and LK order remain blocked; no replacement is approved. |
+
+The supplied `/storage/emulated/0/HyperOS4_Rodin/images/vendor_boot.img` exactly
+matches this committed image. This does **not** make its sibling init_boot an
+untouched matching stock input: generic build.prop and ELF note identify
+Android 16/API 36, and sibling vbmeta headers have verification disabled with
+stale signatures. See `.planning/reviews/rodin-init-boot-REVIEW.md` from the
+repository root. No supplied file was copied into this directory.
 
 ## Which PROFILE are these from? (HOS vs AOSP)
 
@@ -75,44 +86,42 @@ python3 tools/vendor_boot_tool.py info prebuilt/vendor_boot_stock.img
 
 ## Adding recovery-only modules (touch, haptics)
 
-Measured on this device: the stock vendor_boot contains **no recovery modules at
-all** — the 244 modules in the platform ramdisk are the platform's own, and the
-touch drivers live in the `vendor_dlkm` logical partition inside `super.img`.
+The matching stock PLATFORM contains **244 modules**. Some recovery-relevant
+names can also exist in PLATFORM or extracted `vendor_dlkm`; inspect the actual
+member lists rather than claiming that vendor_boot contains no modules.
 
-**Check the vermagic before adding any of them.** A module only loads into the
-kernel it was built for; `insmod` fails quietly otherwise (the loader script
-ignores errors, so recovery still boots — you just have no touch). The modules
-already here say:
+**Do not enable the loader based on vermagic alone.** The modules here say:
 
 ```
 vermagic=6.6.89-android15-8-g03fb7c87b0b5-4k
 ```
 
 while `prebuilt/vendor_ramdisk00` (OS3.0.302.0) carries
-`vermagic=6.6.118-android15-8-g461cf67b3067-4k`. Pull the replacements out of the
-firmware installed on the device — `collect-blobs.sh --from-dump <super extract>`
-takes them from `vendor_dlkm` — and `tools/verify-tree.sh` will compare them
-against the platform ramdisk for you.
+`vermagic=6.6.118-android15-8-g461cf67b3067-4k`. Offline comparison found matching
+`module_layout=4e276f37` for all seven inputs and 650 matching shared per-module
+import CRCs out of 766 versioned imports, with no shared-subset disagreement.
+This is **not** a live exported-CRC, dependency, signature or initialization test.
+The unmodified SCP/touch path still has unresolved firmware/reserved-memory
+prerequisites. No forced loading or external recovery patches are authorized.
 
 ```bash
 # what is in the platform ramdisk (pure python, works on the phone)
 python3 tools/vendor_ramdisk.py info prebuilt/vendor_ramdisk00
 
-# try to pull the touch modules from it (usually finds none — see above)
+# Extract matching names only after verifying firmware inputs (changes files)
 bash tools/collect-blobs.sh --modules
 
-# real options for getting them:
-bash tools/collect-blobs.sh --from-orangefox        # the public port publishes them
+# From your own independently verified matching dump, never a community payload:
 bash tools/collect-blobs.sh --from-dump <super-extract-dir>   # from your own ROM
 ```
 
-Only the modules recovery needs are ever copied here: every file in
-`prebuilt/modules/` is packed into vendor_boot, whose budget for the whole
-recovery ramdisk is under 36 MiB.
+`device.mk` packages every `prebuilt/modules/*.ko`; the packer permits at most
+seven. Compressed size guards are protective, not measured hardware limits.
 
 `device.mk` packages anything matching `prebuilt/modules/*.ko` plus the loader
-script, and adds an init service that loads them. Module load order is in
-`recovery/root/system/bin/load-touch-modules.sh`.
+script and a **disabled** diagnostic init service. The helper fails closed even
+when invoked manually; it performs no `insmod`. Stock first-stage loading is
+untouched. Successful extraction never certifies recovery module loading.
 
 ## Git and size
 

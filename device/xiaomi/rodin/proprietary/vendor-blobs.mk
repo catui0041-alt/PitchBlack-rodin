@@ -3,17 +3,17 @@
 #
 # Every rule is guarded with $(wildcard ...): a blob that is not present in
 # proprietary/ is silently skipped, so the tree configures and builds while you
-# are still collecting files. The cost of a missing blob is a feature that does
-# not work in recovery (usually FBE decryption or touch), never a build error.
+# are still collecting files. A successful build is not proof of complete FBE,
+# touch or boot support; missing files and mixed ELF ABIs can prevent startup.
 #
 # Source paths below are relative to device/xiaomi/rodin/proprietary/ and mirror
 # the layout of the stock ROM (odm/, vendor/). Use
 # tools/collect-blobs.sh to fill this directory from a firmware dump, or copy the
 # files manually from vendor_ramdisk / odm / vendor.
 #
-# The list is the set of components a working community port for this exact
-# board packages for FBE decryption and touch. Attribution: see
-# docs/RODIN-NOTES.md.
+# This is a historical copy inventory, not a verified complete runtime contract.
+# Local audits still find service/path/ELF gaps. Community source is a design
+# reference only, not permission to import its binaries or region payloads.
 #
 
 RODIN_BLOB_PATHS := \

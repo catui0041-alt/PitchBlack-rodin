@@ -15,10 +15,10 @@ updated: 2026-11-02
 
 ## Current Focus
 
-hypothesis: CLEAN changes the library ABI underneath PBRP. Keeping the binary is insufficient; PBRP needs its own library closure while stock init keeps its stock closure.
-test: Stage private libraries and recovery-only service overrides; validate both ELF closures; cloud-build a separately named ISOLATED candidate.
-expecting: No missing library/symbol in static checks; hardware startup, SELinux and linker compatibility remain unverified.
-next_action: Finish tests and push the ISOLATED diagnostic implementation for cloud validation.
+hypothesis: Correcting private ELF selection is insufficient while recovery second-stage startup, unmodified SCP/touch modules and generic init_boot baseline/bootloader identity remain unresolved. The supplied generic image has Android 16 payload metadata despite Android 15 AVB properties.
+test: Close the explicit second-stage ownership gates, using actual cached startup/VINTF/TA/dlopen evidence and matching generic init_boot; keep module startup fail-closed.
+expecting: Separate source-confirmed gaps from maintainer reports and unproven hardware root causes. No external patches or region payloads are imported.
+next_action: Confirm whether the supplied custom-looking Android 16 generic / Android 15 Global vendor bundle is installed on the test device; obtain verified init_boot identity, ROM/slot, exact hanging image/checksum and logs. Close G0–G5 before architecture migration, cloud build or hardware test.
 
 ## Evidence
 
@@ -42,7 +42,100 @@ next_action: Finish tests and push the ISOLATED diagnostic implementation for cl
   found: Corrected CLEAN lacks PBRP's fs_mgr_do_mount signature and minuitwrp's android_memset16/32. The unclean closure also falls back to stock protobuf, requiring a C++ symbol missing from PBRP libc++. Stock init's original closure has no missing libraries or symbols.
   implication: Add private PBRP libraries and stop trimming protobuf. These are confirmed static ABI problems, not a complete hardware root-cause diagnosis.
 
+- timestamp: 2026-11-02
+  checked: Binary stock sepolicy using offline libsepol access queries, and official Android 15 bionic source.
+  found: init -> recovery/adbd/fastbootd process:noatsecure is DENY for all three. LD_LIBRARY_PATH is ignored when AT_SECURE is set. Cancelled run 41529988109 before recommending an artifact.
+  implication: f62c2be is not a flash-ready fix. Local revision embeds RUNPATH instead; service definitions contain no LD environment override.
+
+- timestamp: 2026-11-02
+  checked: Stock linker64 --list in a temporary chroot without hardware mounts or LD variables; tightened static validator.
+  found: Embedded RUNPATH selects private libraries for recovery/adbd/fastbootd and stock libraries for init. Old cached recovery lacks PBRP protobuf: revised validator rejects its fallback to stock protobuf and missing C++ symbol instead of adding a second libc++ to conceal it.
+  implication: This proves library selection and negative static coverage, not successful relocation/constructors or a new flashable image.
+
+- timestamp: 2026-11-02
+  checked: Pinned woshimaniubi8/NEESCHAL source, Global module hashes and local SCP disassembly/DTB.
+  found: Local SCP/Goodix/FocalTech match the reference's unmodified Global input hashes. References use recovery-only SCP no-op/offload-disabled modules; local SCP still dereferences its region pointer and offline DTB lacks the referenced reserved-memory compatible node.
+  implication: Withdraw automatic recovery module startup. Disable the service and make its helper diagnostic-only; no module patch imported. Live bootloader memory changes and tester panic remain unconfirmed.
+
+- timestamp: 2026-11-02
+  checked: Official Android generic/vendor ramdisk ordering and first_stage_init/util source; local stock PLATFORM and recovery rc.
+  found: Generic /init is loaded last, normally from init_boot; /system/bin/init supplies recovery second-stage init. Matching init_boot is unavailable. Local PLATFORM retains device VINTF fragments under /system (subsequently confirmed intentional for the stock recovery API); full TouchReport/TEE startup remains absent.
+  implication: Stock-init/private-library isolation is not a complete recovery architecture. Do not claim the historical hangs are explained solely by PBRP init replacement, pruning or compressed size.
+
+- timestamp: 2026-11-02
+  checked: woshimaniubi8 issue #1, dated releases, RooTurkk README/release metadata.
+  found: Maintainer screenshots show Fastbootd enumeration and is-userspace=yes after a reported fix; another publisher reports FBE/MTP/ADB/system reboot for a credited older Global image. No reporter retest appears in issue comments, and source/release evidence covers distinct revisions.
+  implication: Other ports supply useful staged evidence but do not certify our image or authorize importing their firmware. No new cloud build started.
+
+- timestamp: 2026-11-02
+  checked: Local recovery/stock __versions sections and pinned Android common kernel module/version.c.
+  found: All seven recovery modules agree with stock on module_layout=4e276f37; 650 shared per-module imported CRCs agree, out of 766 versioned imports. Common same_magic ignores release strings when CRCs are present.
+  implication: Correct the blanket vermagic rejection warning. This partial comparison does not validate live exports, dependencies, signatures or SCP initialization; keep the loader disabled.
+
+- timestamp: 2026-11-02
+  checked: Read-only default init import/service declaration audit of cached PBRP cpio 9181ed3c33a161bab3b1e6143281331f10f5e2b945eddc6c712712afb14f3687 and an rc-only stock-init source projection.
+  found: Six TEE/touch binaries lack service definitions. Duplicate servicemanager retains the PBRP recovery domain. keystore2 has an explicit start but its tmp database directory is absent from the stock-init projection; binder setup is incomplete.
+  implication: Recommend planning a coherent source-built PBRP second-stage runtime instead of accumulating stock-init compensations. This projection is not a packed candidate and does not prove actual trigger execution or a hardware root cause.
+
+- timestamp: 2026-11-02
+  checked: Extended ELF validator, real cached limited RUNPATH probe, unit suite and tree syntax discovery.
+  found: Guest symlink loops no longer falsely pass; managers/keystore/logd and named packaged vendor services are checked. Actual cached protobuf mismatch is still rejected. 32 tests and 90 project-tree checks pass; older counts included ignored reference-cache syntax checks.
+  implication: Stronger negative/static verification, not boot approval. Reference cache was not deleted or imported; no new cloud build or partition operation occurred.
+
+- timestamp: 2026-11-02
+  checked: Full historical cpio merge, local vendor ELF strings/UUID bytes and pinned Android 15 libvintf/recovery servicemanager/fs_config source.
+  found: Stock manager uses VintfObjectRecovery, which intentionally reads /system fragments; our five /vendor security fragments are outside that API's scan. Cached six entrypoints are 0755, not the host's 0660. Two direct TA UUID correlations were found, but authentication/coverage/device permissions remain unverified. TouchReport requests absolute ODM paths absent from the guest map; several cached vendor dependency/ABI gaps remain.
+  implication: Correct the blanket VINTF placement concern and source-mode inference. Do not activate services, redirect secure storage or globally mix libc++ to conceal these gaps. Record an explicit unimplemented ownership/pre-build contract.
+
+- timestamp: 2026-11-02
+  checked: Packer/collector control flow and synthetic negative regression fixtures before and after local fixes.
+  found: Old packer mutated its input root, emitted HOS before diagnostic failure and could alias a stale HOS image in AOSP-only runs. New disposable staging preserves inputs and previous outputs on validation failure. UBSan is no longer trimmed, forbidden fstab symlinks fail closed, community import flags are rejected and matching-dump collection copies regular TAs separately.
+  implication: 41 regression tests and 92 tree checks pass with warnings; these are source/control-flow tests, not firmware/AVB/hardware validation. No external real payload, new cloud build, device operation, architecture migration, commit or push occurred.
+
+- timestamp: 2026-11-02
+  checked: Supplied init_boot 1929a905...09b5dea, sibling vendor_boot/boot/vbmeta/LK, official read-only AVB checks, independently cross-checked LZ4 decode, strict cpio inventory and AArch64 disassembly.
+  found: Sibling vendor_boot equals committed d6921924...9aa85f60. Init_boot footer says Android 15 Global OS3.0.302.0 but generic build.prop says Android 16 missi and ELF note API 36. Its regular static ARM64 /init really hands off to /system/bin/init selinux_setup. Selected root-vbmeta hashes agree with the supplied files, but all three sibling vbmeta headers have flags=2 and stale self-signatures; setting only flags=0 in memory validates those signatures. LK strings show loader machinery, not actual selection/order/arguments.
+  implication: File availability is resolved, stock/installed-baseline compatibility is not. This can be an intentional custom-ROM combination and does not diagnose the historical hang. G0 stays blocked. No image was modified, imported, executed or flashed; generic snapuserd/toolbox/rc must join future ownership audits. See .planning/reviews/rodin-init-boot-REVIEW.md.
+
+- timestamp: 2026-11-03
+  checked: ELF API notes, dynamic/static status and generic-last overlay resolution across the supplied generic cpio, stock PLATFORM and historical PBRP archives; platform sepolicy and rc command usage.
+  found: Generic /init, toolbox_ramdisk and snapuserd_ramdisk are static API 36; PLATFORM init/recovery are dynamic API 35; historical PBRP init/recovery are dynamic API 34. Generic-last unpacking retargets getprop/setprop/start/stop/getevent/modprobe from PLATFORM toolbox (API 35) to the static API 36 toolbox_ramdisk, while system/bin/toolbox stays PBRP's. Generic snapuserd.rc is imported by the older second-stage init; PLATFORM sepolicy contains the snapuserd domain string but no task_profiles file exists in the vendor ramdisk.
+  implication: Normal boot remains version-coherent after switch-root; recovery mode is an unverified API 36 first-stage / API 35-or-34 second-stage handoff. Static generic tools mean no libc/C++ mixing for them, not runtime compatibility. No execution, image change or build occurred.
+
+- timestamp: 2026-11-03
+  checked: Tester confirmation of which firmware bundle is currently installed.
+  found: The exact supplied /storage/emulated/0/HyperOS4_Rodin/images bundle (Android 16/API 36 generic init_boot and byte-identical Global vendor_boot) is the one installed on the test device. Active slot and ROM build revision remain unrecorded. The validator now reports static ELF entrypoints explicitly (STATIC ... closure not applicable) and 43 regression tests plus 92 tree checks pass.
+  implication: G0 moves from blocked to partial: the API 36 handoff is the real installed baseline, not a hypothetical combination. It is still not official untouched stock, and the failing recovery filename/logs remain necessary. No image, prebuilt or partition changed; no build or flash occurred.
+
+- timestamp: 2026-11-03
+  checked: PBRP manifest branch heads and default manifests; Android 16 FirstStageMain against Android 14 main/SetupSelinux from official source.
+  found: PitchBlackRecoveryProject/manifest_pb has no Android 15/16 branch. android-14.0 (AOSP android-14.0.0_r17) is the newest; the PBRP branch is Android 8.1. The API 36 first stage execs the same /system/bin/init selinux_setup interface that API 34 handles. API 34 ignores the new INIT_AVB_VERSION/INIT_FIRST_STAGE_STARTED_AT/INIT_MODULE_DURATION_MS keys and /second_stage_resources, and loads the API 34 ramdisk policy, so no static blocker was found.
+  implication: A PBRP-native second stage can only be API 34 under the installed API 36 first stage. This is plausible but unproven; ISOLATED (stock API 35 init + private PBRP recovery) is the alternative with a smaller init gap. Architecture choice remains explicit, not settled by packaging.
+
+- timestamp: 2026-11-03
+  checked: Official OrangeFox branch identity and the stock platform property surface.
+  found: `FOX_INTERNAL_RELEASE := R12.0` is identical on fox_12.1, fox_14.1, fox_16.0 and fox_16.0_wifidev; vendor/recovery main `OrangeFox_vendor.sh` also says R12.0 (release commit `4d65aa1 R12`). Branch numbers name the AOSP base, so fox_16.0 is the newest base and not an OrangeFox release number. R12.1 exists only in unofficial/community builds. The stock Global 302 platform `prop.default` reports ro.build.version.sdk=35, ro.build.version.release=15, and an effective ro.product.first_api_level=35 (a `34` line earlier in sysprop.txt is overridden), so the product uses API 35.
+  implication: The build target is official fox_16.0 at OrangeFox R12.0 with PRODUCT_SHIPPING_API_LEVEL 35, while the generic first-stage `/init` remains API 36. Property measurement is not boot evidence. No source was modified, built, imported or flashed.
+
+- timestamp: 2026-11-03
+  checked: OrangeFox product/board draft and the OrangeFox-shaped vendor_boot packer end to end against the real stock platform fragment, DTB and container parser.
+  found: `twrp_rodin.mk`, `fox_rodin.mk`, `AndroidProducts.mk`, `vendorsetup.sh`, `BoardConfig.mk` and `tools/make-orangefox-vendor-boot.sh` now exist. The packer copies the recovery root, refuses a recovery-side `first_stage_ramdisk/fstab.mt6899`, proves the platform is the 244-module Global 302 table with `mi_ext`, keeps the DTB/wrapper byte-identical, strips build vbmeta, adds an unsigned AVB footer with the stock fingerprint, verifies the result and publishes atomically. Three new tests cover the no-AVB repack, the fstab-shadow refusal and the missing-essentials refusal. Full suite: 46 tests pass, 103 tree checks, 0 failures, 5 warnings.
+  implication: The container/build-input path is now implemented and regression-tested; the payload and hardware path are not. The AVB-signed branch and a real OrangeFox recovery fragment remain untested (no host avbtool, no build). Product drafts are unbuilt. No image, prebuilt or partition changed; no build, commit, push or flash occurred. Verdict: NOT FLASH-READY.
+
+- timestamp: 2026-11-30
+  checked: Cloud build execution path and runner configuration for the OrangeFox product.
+  found: `.github/workflows/orangefox-build.yml` is dispatch-only, pins the manifest, `bootable/recovery`, `build/make`, `build/soong`, `vendor/twrp` and resolved `vendor/recovery` commit, asserts R12.0, builds `vendorbootimage` and runs the OrangeFox packer. The default runner is `avrea-ubuntu-latest-16-vcpu`; 8/32-vCPU and `ubuntu-24.04` are selectable. Avrea requires its GitHub App or the job stays queued, and its scratch-disk size is undocumented, so a billed 200 GB persistent disk is an explicit opt-in. ccache is now keyed by the manifest commit. The workflow has not been dispatched.
+  implication: The build can be offloaded to Avrea without changing the GitHub Actions file layout, but no compile, artifact or hardware evidence exists yet. The hosted fallback may fail the 55 GiB capacity gate. No build, image, commit, push or flash occurred. Verdict: NOT FLASH-READY.
+
 ## Eliminated
+
+- hypothesis: Stock device VINTF fragments under /system are inherently misplaced or require ordinary Android's /vendor layout.
+  evidence: Stock manager dynamically imports VintfObjectRecovery, whose official recovery implementation scans /system fragments and deliberately coerces schema types; it accepts a fragment-only layout.
+  limit: This does not prove visibility of our /vendor security HAL declarations, selected PBRP manager API, registration or full VINTF compatibility.
+
+- hypothesis: All recovery modules must be rejected solely because their kernel-release strings differ from the platform modules.
+  evidence: Android common same_magic ignores the release part with version CRCs present. All seven local recovery modules and stock modules agree on module_layout=4e276f37; the shared imported-CRC subset has no disagreements.
+  limit: This eliminates the blanket inference, not all KMI risks. Live exported CRCs, dependencies, signatures and SCP firmware initialization remain unverified; loading stays disabled.
 
 - hypothesis: The latest run failed to compile.
   evidence: GitHub reports success for 41449503448; reported failure now concerns device boot.
@@ -52,9 +145,9 @@ next_action: Finish tests and push the ISOLATED diagnostic implementation for cl
 ## Resolution
 
 root_cause: Static CLEAN-library ABI mismatch confirmed. Full explanation of latest logo hang and old recovery fallback is not confirmed without device logs.
-fix: Experimental ISOLATED diagnostic; retain PBRP protobuf, private library directory and per-service library environment; stock first-stage files retained.
-verification: Nine regression tests pass; verify-tree from an unrelated cwd passes 105 checks. Full cloud ELF validation and hardware testing pending.
-files_changed: make-vendor-boot.sh, two runtime tools, workflow, verify-tree, regression tests, notes, this debug record.
+fix: Local hardening: embedded RUNPATH, first-selected dependency identity and symbol versions, guest symlink loop rejection, wider core/packaged-service checks, disabled fail-closed module helper, no metadata deleteAllKeys opt-in or automatic flash recommendation. Added disposable build-root/output staging, stale HOS-alias rejection, fstab symlink guard and UBSan trim correction. Disabled community import flags without touching reference cache; matching-dump collection includes regular TAs. Corrected vermagic/size/init/VINTF claims and stale inventory docs. Stock PLATFORM retained; proposed second-stage contract remains unimplemented.
+verification: 46 regression tests pass; project-tree validation passes 105 checks with 0 failures and 5 warnings. Actual cached protobuf and additional vendor ABI/path gaps remain unresolved. Tests use synthetic packaging/dump fixtures, not validated firmware. The OrangeFox workflow exists but has not been dispatched; no cloud artifact from the local hardening exists; hardware testing remains pending. Verdict: NOT FLASH-READY.
+files_changed: make-vendor-boot.sh, runtime/collection/ramdisk tools, workflow, device.mk, vendor copy comments, module service/helper, verify-tree.sh, three regression suites, prebuilt/proprietary docs, notes, runtime/port/VINTF/init_boot reviews, contract and debug records.
 
 ## Safety
 

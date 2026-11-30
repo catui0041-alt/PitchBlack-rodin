@@ -9,23 +9,21 @@
 # -----
 #   --check                     report which blobs are present and which are missing
 #
-#   --from-orangefox [--ref X]  copy them from the public OrangeFox port for rodin
-#                               (clones into a cache dir, then copies the files)
 #   --from-dump <dir>           copy them from a firmware dump already extracted
-#                               on a PC (dir mirrors the ROM: dir/vendor, dir/odm, ...)
+#                               from the matching region/revision only
+#                               (dir mirrors the ROM: dir/vendor, dir/odm, ...)
 #   --modules                   extract recovery kernel modules from
 #                               prebuilt/vendor_ramdisk00 into prebuilt/modules
 #                               (only the ones recovery needs; ALL_MODULES=1 for all)
 #
 # Notes
 # -----
-# * rodin's own vendor_boot carries **no** kernel modules, so --modules usually
-#   finds nothing; the touch modules live in the vendor_dlkm logical partition.
-#   Use --from-dump with a dump that has vendor_dlkm extracted, or take them from
-#   the OrangeFox port which publishes them for this board.
-# * Nothing here is required for the build to succeed: vendor-blobs.mk skips
-#   whatever is absent. The cost of a missing blob is a feature (FBE decrypt,
-#   touch) that does not work in recovery.
+# * The current Global PLATFORM contains 244 modules. Availability there does
+#   not establish recovery compatibility; recovery module loading stays blocked.
+# * Community trees are design references only. No cloning, copying patched
+#   modules or importing unified-region payloads is permitted by this helper.
+# * Counts cover the copy list, not complete ELF/dlopen, TA authentication,
+#   service startup, permissions, VINTF or hardware compatibility.
 #
 set -euo pipefail
 
@@ -34,26 +32,24 @@ DEVICE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 BLOBS_MK="${DEVICE_DIR}/proprietary/vendor-blobs.mk"
 PROPRIETARY="${DEVICE_DIR}/proprietary"
 MODULE_DIR="${DEVICE_DIR}/prebuilt/modules"
-CACHE_DIR="${DEVICE_DIR}/.collect-cache"
-OF_REPO="${OF_REPO:-https://github.com/woshimaniubi8/orangefox_twrp_device_xiaomi_rodin}"
 
 MODE=""
 DUMP_DIR=""
-OF_REF="main"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --check) MODE=check; shift ;;
-        --from-orangefox) MODE=orangefox; shift ;;
+        --from-orangefox|--ref)
+            echo "error: community payload import is disabled; use references for design only and a matching firmware dump for inputs" >&2
+            exit 2 ;;
         --from-dump) MODE=dump; DUMP_DIR="${2:-}"; [[ -n "${DUMP_DIR}" ]] || { echo "error: --from-dump needs a directory" >&2; exit 2; }; shift 2 ;;
         --modules) MODE=modules; shift ;;
-        --ref) OF_REF="${2:-main}"; shift 2 ;;
         -h|--help) sed -n '3,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
 
-[[ -n "${MODE}" ]] || { echo "error: choose a mode (--check, --from-orangefox, --from-dump, --modules)" >&2; exit 2; }
+[[ -n "${MODE}" ]] || { echo "error: choose a mode (--check, --from-dump, --modules)" >&2; exit 2; }
 [[ -f "${BLOBS_MK}" ]] || { echo "error: ${BLOBS_MK} not found" >&2; exit 1; }
 
 # Read one "VAR := \ ... " block out of vendor-blobs.mk.
@@ -126,53 +122,34 @@ case "${MODE}" in
     check)
         echo "== blob status (looked up inside ${PROPRIETARY})"
         [[ "${VERBOSE:-0}" == "1" ]] || echo "   (set VERBOSE=1 to list the present ones too)"
-        report "blobs" "${all_blobs[@]}"
+        report "listed blobs (not full runtime coverage)" "${all_blobs[@]}"
+        ta_count=$(find "${PROPRIETARY}/vendor/mitee/ta" -maxdepth 1 -type f -name '*.ta' 2>/dev/null | wc -l) || ta_count=0
+        echo "MiTEE TA files: ${ta_count} (count only, authentication/coverage not validated)"
         echo
         if compgen -G "${MODULE_DIR}/*.ko" > /dev/null; then
             echo "== recovery modules: $(ls -1 "${MODULE_DIR}"/*.ko | wc -l) in prebuilt/modules"
         else
-            echo "== recovery modules: none yet (touch will not work in recovery)"
-            echo "   try: tools/collect-blobs.sh --from-orangefox   (publishes them for this board)"
+            echo "== recovery modules: none packaged; verify matching firmware inputs"
         fi
-        ;;
-
-    orangefox)
-        command -v git >/dev/null || { echo "error: git is required" >&2; exit 1; }
-        mkdir -p "$(dirname "${CACHE_DIR}")"
-        if [[ -d "${CACHE_DIR}/.git" ]]; then
-            echo "== refreshing ${CACHE_DIR}"
-            git -C "${CACHE_DIR}" fetch --depth 1 origin "${OF_REF}"
-            git -C "${CACHE_DIR}" checkout -q FETCH_HEAD
-        else
-            echo "== cloning ${OF_REPO} (depth 1, ${OF_REF})"
-            rm -rf "${CACHE_DIR}"
-            git clone --depth 1 --branch "${OF_REF}" "${OF_REPO}" "${CACHE_DIR}"
-        fi
-        if [[ ! -d "${CACHE_DIR}/proprietary" ]]; then
-            echo "error: no proprietary/ in ${CACHE_DIR}; did the repo layout change?" >&2
-            exit 1
-        fi
-        # Copy the whole staged tree: it already mirrors the ROM layout
-        # (odm/, vendor/, touch/, ...), which is what vendor-blobs.mk expects.
-        cp -a "${CACHE_DIR}/proprietary/." "${PROPRIETARY}/"
-        echo "== copied $(find "${PROPRIETARY}" -type f | wc -l) file(s) into proprietary/"
-        if compgen -G "${CACHE_DIR}/prebuilt/global/modules/*.ko" > /dev/null; then
-            mkdir -p "${MODULE_DIR}"
-            cp -fp "${CACHE_DIR}/prebuilt/global/modules/"*.ko "${MODULE_DIR}/"
-            echo "== copied $(ls -1 "${MODULE_DIR}"/*.ko | wc -l) module(s) into prebuilt/modules/"
-            echo "   note: those builds are patched for the Global firmware; if touch is dead"
-            echo "         on a CN device, extract the modules from vendor_dlkm instead."
-        fi
-        echo
-        echo "See docs/RODIN-NOTES.md for the attribution this implies."
-        report "blobs" "${all_blobs[@]}"
+        echo "   recovery module loading remains blocked; file presence is not permission to load"
         ;;
 
     dump)
         [[ -d "${DUMP_DIR}" ]] || { echo "error: ${DUMP_DIR} is not a directory" >&2; exit 1; }
         echo "== looking for blobs under ${DUMP_DIR}"
+        echo "   caller must verify the exact firmware region/revision; this helper cannot authenticate a dump"
         copy_into_proprietary "${DUMP_DIR}"
-        # vendor_dlkm is where the recovery modules actually live.
+        # The makefile packages *.ta separately from the path/remap lists.
+        # Copy regular TA files explicitly; do not follow dump symlinks.
+        ta_copied=0
+        for ta in "${DUMP_DIR}/vendor/mitee/ta/"*.ta; do
+            [[ -f "${ta}" && ! -L "${ta}" ]] || continue
+            mkdir -p "${PROPRIETARY}/vendor/mitee/ta"
+            cp -fp "${ta}" "${PROPRIETARY}/vendor/mitee/ta/$(basename "${ta}")"
+            ta_copied=$((ta_copied + 1))
+        done
+        echo "copied ${ta_copied} MiTEE TA file(s); completeness/authentication remains unverified"
+        # Search extracted partitions; PLATFORM is a separate possible source.
         for candidate in \
             "${DUMP_DIR}/vendor_dlkm/lib/modules" \
             "${DUMP_DIR}/vendor/lib/modules" \
@@ -187,7 +164,7 @@ case "${MODE}" in
                 break
             fi
         done
-        report "blobs" "${all_blobs[@]}"
+        report "listed blobs (not full runtime coverage)" "${all_blobs[@]}"
         ;;
 
     modules)
@@ -195,9 +172,9 @@ case "${MODE}" in
             echo "error: prebuilt/vendor_ramdisk00 is missing; run extract-prebuilts.sh first" >&2
             exit 1
         }
-        # Only the modules recovery actually needs: the platform ramdisk holds
-        # ~244 modules (~30 MiB) and every one of them would have to fit inside
-        # vendor_boot, whose budget for our recovery ramdisk is under 36 MiB.
+        # Extract only the listed subset by default; the packer allows at most
+        # seven recovery modules. Actual compressed budgets vary by profile.
+        # ALL_MODULES is an inventory option, not a supported recovery payload.
         echo "== extracting recovery-relevant kernel modules from the stock platform ramdisk"
         if [[ "${ALL_MODULES:-0}" == "1" ]]; then
             echo "   (ALL_MODULES=1: extracting every module)"
@@ -210,11 +187,11 @@ case "${MODE}" in
             --to "${MODULE_DIR}" --match "${match}" --report missing
         if ! compgen -G "${MODULE_DIR}/*.ko" > /dev/null; then
             echo
-            echo "No modules in this ramdisk. That matches what the stock image on this"
-            echo "device contains: the recovery-only modules live in the vendor_dlkm"
-            echo "logical partition (inside super.img), not in vendor_boot. Extract them"
-            echo "with lpunpack on a PC, then rerun:"
+            echo "No matching modules were extracted. This does not prove that the"
+            echo "PLATFORM contains no modules. Check its member list and matching"
+            echo "vendor_dlkm inputs on a PC, then rerun if needed:"
             echo "  tools/collect-blobs.sh --from-dump <extracted-super-dir>"
         fi
+        echo "   extraction does not enable or certify recovery module loading"
         ;;
 esac

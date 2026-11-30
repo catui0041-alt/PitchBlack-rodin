@@ -31,6 +31,8 @@ required=(
     "device/xiaomi/rodin/BoardConfig.mk"
     "device/xiaomi/rodin/device.mk"
     "device/xiaomi/rodin/pb_rodin.mk"
+    "device/xiaomi/rodin/twrp_rodin.mk"
+    "device/xiaomi/rodin/fox_rodin.mk"
     "device/xiaomi/rodin/AndroidProducts.mk"
     "device/xiaomi/rodin/vendorsetup.sh"
     "device/xiaomi/rodin/recovery/root/system/etc/recovery.fstab"
@@ -44,9 +46,12 @@ required=(
     "device/xiaomi/rodin/tools/extract-prebuilts.sh"
     "device/xiaomi/rodin/tools/vendor_boot_tool.py"
     "device/xiaomi/rodin/tools/make-vendor-boot.sh"
+    "device/xiaomi/rodin/tools/make-orangefox-vendor-boot.sh"
     "device/xiaomi/rodin/prebuilt/README.md"
     "tools/setup-swap.sh"
     ".github/workflows/pbrp-build.yml"
+    ".github/workflows/orangefox-build.yml"
+    ".github/actionlint.yaml"
     "README.md"
     "docs/RODIN-NOTES.md"
     "docs/BUILD-AND-FLASH.md"
@@ -63,7 +68,9 @@ while IFS= read -r script; do
         fail "bash -n $(basename "${script}")"
         bash -n "${script}" || true
     fi
-done < <(find "${REPO_DIR}/device" "${REPO_DIR}/tools" -name '*.sh' -type f)
+done < <(find "${REPO_DIR}/device" "${REPO_DIR}/tools" \
+    -type d \( -name .collect-cache -o -name .git -o -name __pycache__ \) -prune \
+    -o -name '*.sh' -type f -print)
 
 note "python syntax"
 while IFS= read -r py; do
@@ -72,7 +79,9 @@ while IFS= read -r py; do
     else
         fail "py_compile ${py#${REPO_DIR}/}"
     fi
-done < <(find "${REPO_DIR}/device" "${REPO_DIR}/tools" -name '*.py' -type f)
+done < <(find "${REPO_DIR}/device" "${REPO_DIR}/tools" \
+    -type d \( -name .collect-cache -o -name .git -o -name __pycache__ \) -prune \
+    -o -name '*.py' -type f -print)
 
 note "make logic: does device.mk reference real files?"
 # device.mk sets DEVICE_PATH := device/xiaomi/rodin, a path relative to the
@@ -239,6 +248,104 @@ else
     echo "  skip  no interpreter with PyYAML found (pip install pyyaml to enable this check)"
 fi
 
+note "OrangeFox workflow"
+ofox_workflow="${REPO_DIR}/.github/workflows/orangefox-build.yml"
+if [[ -n "${YAML_PY}" ]]; then
+    if "${YAML_PY}" - "${ofox_workflow}" <<'PY'
+import sys, yaml
+with open(sys.argv[1]) as fh:
+    data = yaml.safe_load(fh)
+assert isinstance(data, dict) and "jobs" in data, "workflow has no jobs"
+assert "build" in data["jobs"], "workflow has no build job"
+# PyYAML parses the bare `on:` key as boolean True (YAML 1.1).
+triggers = data.get("on", data.get(True))
+assert isinstance(triggers, dict), "workflow has no trigger mapping"
+assert set(triggers) == {"workflow_dispatch"}, \
+    "the OrangeFox workflow must stay dispatch-only; a push must not publish an image"
+steps = data["jobs"]["build"]["steps"]
+assert any(s.get("uses", "").startswith("actions/upload-artifact") for s in steps), \
+    "no artifact upload step"
+PY
+    then pass "OrangeFox workflow is dispatch-only and uploads an artifact"
+    else fail "OrangeFox workflow YAML/trigger problem"
+    fi
+else
+    echo "  skip  no interpreter with PyYAML found (pip install pyyaml to enable this check)"
+fi
+
+# The Avrea runner is a billed, opt-in cloud runner. The workflow must default
+# to the reviewed 16-vCPU label, keep GitHub's hosted label as the escape hatch,
+# and expose the persistent disk only as an explicit choice. The runner label
+# list is duplicated in .github/actionlint.yaml because actionlint cannot know
+# provider labels; a label added to one file and not the other fails here.
+if [[ -n "${YAML_PY}" ]]; then
+    if "${YAML_PY}" - "${ofox_workflow}" "${REPO_DIR}/.github/actionlint.yaml" <<'PY'
+import sys
+import yaml
+
+with open(sys.argv[1]) as fh:
+    data = yaml.safe_load(fh)
+triggers = data.get("on", data.get(True))
+inputs = triggers["workflow_dispatch"]["inputs"]
+
+runner = inputs["runner"]
+assert runner.get("type") == "choice", "runner must be a choice input"
+assert runner.get("default") == "avrea-ubuntu-latest-16-vcpu", \
+    "the default runner is not the reviewed Avrea 16-vCPU label"
+options = set(runner.get("options", []))
+for label in ("avrea-ubuntu-latest-8-vcpu", "avrea-ubuntu-latest-16-vcpu",
+              "avrea-ubuntu-latest-32-vcpu", "ubuntu-24.04"):
+    assert label in options, "runner option missing: %s" % label
+
+disk = inputs["disk"]
+assert disk.get("type") == "choice", "disk must be a choice input"
+assert disk.get("default") == "none", "the persistent disk must be opt-in"
+assert set(disk.get("options", [])) == {"none", "avrea-disk-ofox-200gb"}, \
+    "unexpected persistent-disk choices"
+
+runs_on = data["jobs"]["build"]["runs-on"]
+assert isinstance(runs_on, str), "runs-on must be the dynamic label expression"
+assert "fromJSON" in runs_on and "inputs.runner" in runs_on \
+    and "inputs.disk" in runs_on, \
+    "runs-on does not assemble the runner and optional disk labels"
+
+with open(sys.argv[2]) as fh:
+    actionlint = yaml.safe_load(fh)
+labels = actionlint["self-hosted-runner"]["labels"]
+for label in options:
+    if label != "ubuntu-24.04":
+        assert label in labels, "actionlint does not know runner label %s" % label
+for label in disk["options"]:
+    if label != "none":
+        assert label in labels, "actionlint does not know disk label %s" % label
+PY
+    then pass "the OrangeFox workflow defaults to Avrea and keeps a hosted fallback"
+    else fail "OrangeFox workflow runner/actionlint configuration problem"
+    fi
+else
+    echo "  skip  no interpreter with PyYAML found (pip install pyyaml to enable this check)"
+fi
+
+# The workflow must build from the reviewed source identity, not from whatever
+# the branch heads happen to be when the runner starts.
+ofox_missing=""
+for needle in \
+    "MANIFEST_COMMIT: 64cf55fbad23f7b4677fc0b9ed6bc6e2e2cd8628" \
+    "RECOVERY_COMMIT: 0f7831d3240f4c3925a0b5fd7d2c907ddf8704c2" \
+    "VENDOR_RECOVERY_COMMIT: 428b7583b2a94df82d4031ebcc4729f847b684b5" \
+    "lunch twrp_rodin-bp2a-eng" \
+    "vendorbootimage" \
+    "make-orangefox-vendor-boot.sh" \
+    "verify_image"
+do
+    grep -qF -- "${needle}" "${ofox_workflow}" || ofox_missing="${ofox_missing} ${needle}"
+done
+if [[ -z "${ofox_missing}" ]]; then
+    pass "the OrangeFox workflow pins its sources and runs the OrangeFox packer"
+else
+    fail "the OrangeFox workflow is missing:${ofox_missing}"
+fi
+
 note "workflow build requirements"
 # PBRP's vendor/pb/build/tools/roomservice.py reads this file while the build
 # is parsed, so a blanket `rm -rf .repo` kills the build after the sync.
@@ -336,12 +443,11 @@ else
 fi
 
 note "platform ramdisk"
-# make-vendor-boot.sh keeps the platform fragment verbatim. It is the
-# first-stage environment that normal boot and recovery both run against, so
-# nothing is pruned out of it any more; it is only recompressed from LZ4 to
-# zstd -19, which is what makes room for a PBRP-sized recovery fragment. The
-# checks below guard that: the blob really carries what first stage needs, and
-# the packer does not grow a prune list again.
+# These assertions describe the current stock-preserving packaging profile,
+# not a proven rodin boot requirement. Generic first-stage /init normally comes
+# from init_boot, which is still unaudited here; /system/bin/init supplies stock
+# recovery second-stage init. A redesigned profile needs its own ownership and
+# retained-byte checks, rather than treating these assertions as boot evidence.
 boot_script="${DEVICE_DIR}/tools/make-vendor-boot.sh"
 platform_ramdisk="${DEVICE_DIR}/prebuilt/vendor_ramdisk00"
 if [[ ! -s "${platform_ramdisk}" ]]; then
@@ -354,32 +460,40 @@ else
         fail "vendor_ramdisk.py cannot list ${platform_ramdisk}"
     else
         members="$(awk '{print $3}' "${members_file}")"
-        # The first-stage runtime, the module loader, the firmware fstab and the
-        # BootControl manifest. Nothing may remove them; if the prebuilt is ever
-        # replaced by a pruned copy, this is where it shows.
+        # Expected support files in this stock input, not a certification that
+        # the generic init or the recovery service startup is complete.
         platform_essentials="
 system/bin/init
 system/bin/linker64
 system/lib64/libc.so
 lib/modules/modules.load
 first_stage_ramdisk/fstab.mt6899
-system/etc/vintf/manifest/android.hardware.boot-service.mtk.xml
 "
         absent=""
         for f in ${platform_essentials}; do
             grep -qxF "${f}" <<< "${members}" || absent="${absent} ${f}"
         done
         if [[ -z "${absent}" ]]; then
-            pass "the platform fragment carries the first-stage essentials"
+            pass "the platform input carries the current profile's expected support files"
         else
             fail "the platform fragment is missing:${absent}"
         fi
 
+        if grep -qxF 'system/etc/vintf/manifest/android.hardware.boot-service.mtk.xml' <<< "${members}" ||
+           grep -qxF 'vendor/etc/vintf/manifest/android.hardware.boot-service.mtk.xml' <<< "${members}"; then
+            pass "the platform input contains a BootControl manifest (merged VINTF not validated)"
+        else
+            fail "the platform input has no expected BootControl manifest"
+        fi
+        if grep -qxF 'system/etc/vintf/manifest/android.hardware.boot-service.mtk.xml' <<< "${members}"; then
+            warn "stock recovery VINTF reads /system fragments; validate vendor HAL visibility against the selected manager API"
+        fi
+
         if ! grep -q '^PLATFORM_PRUNE_PATHS=' "${boot_script}" &&
            ! grep -q '^PLATFORM_CORE_ESSENTIALS=' "${boot_script}"; then
-            pass "the packer carries no platform prune list"
+            pass "the current preservation profile carries no platform prune list"
         else
-            fail "make-vendor-boot.sh prunes the platform fragment again"
+            fail "platform pruning needs an explicit profile and retained-byte validation"
         fi
 
         if grep -q '^prepare_platform()' "${boot_script}" &&
@@ -398,14 +512,10 @@ system/etc/vintf/manifest/android.hardware.boot-service.mtk.xml
             fail "the platform fragment carries ${modules} kernel modules, expected 244"
         fi
 
-            # A module built for another kernel revision can never load: the
-            # kernel compares vermagic before it looks at anything else. That is
-            # how a build that passes every other check ends up with no touch —
-            # or, when it is the platform fragment that is stale, no storage and
-            # a boot loop after the logo. Compare the recovery modules in the
-            # tree against the modules inside the platform ramdisk they will run
-            # next to. Reported as a warning, not a failure: the matching
-            # modules only exist inside the firmware dump on the device.
+            # Compare only the release-string part of vermagic. With version
+            # CRCs present, kernel/module/version.c::same_magic may ignore that
+            # part. Neither equality nor inequality proves full KMI, signature,
+            # dependency or initialization compatibility. Never force loading.
             sample_module="$(grep -E '^lib/modules/[^/]+[.]ko$' <<< "${members}" | head -1)"
             platform_vermagic=""
             if [[ -n "${sample_module}" ]]; then
@@ -429,12 +539,12 @@ system/etc/vintf/manifest/android.hardware.boot-service.mtk.xml
                         mismatched="${mismatched} $(basename "${m}")"
                 done
                 if [[ -z "${mismatched}" ]]; then
-                    pass "the recovery modules match the platform ramdisk's kernel (${platform_vermagic})"
+                    pass "recovery/platform module release strings match (${platform_vermagic}); ABI remains unverified"
                 else
-                    warn "prebuilt/modules was built for another kernel revision:${mismatched}"
-                    warn "  platform ramdisk vermagic: ${platform_vermagic}"
-                    warn "  every insmod of these will fail on a device running this firmware;"
-                    warn "  re-pull them from the installed revision (vendor_dlkm inside super.img)"
+                    warn "recovery/platform module release strings differ:${mismatched}"
+                    warn "  platform release string: ${platform_vermagic}"
+                    warn "  MODVERSIONS with CRCs may ignore the release string; this alone proves neither acceptance nor rejection"
+                    warn "  verify CRCs, build flags, signatures, dependencies and recovery prerequisites; do not force loading"
                 fi
             fi
 
@@ -447,8 +557,8 @@ system/etc/vintf/manifest/android.hardware.boot-service.mtk.xml
                 fail "make-vendor-boot.sh no longer packs the platform fragment it was given"
             fi
 
-            # The recovery trim is the other half of the size fix: without it the
-            # fragment alone is 41 MiB and the combined size loops on the device.
+            # The current trim keeps the payload inside a protective size
+            # budget. Prior tests do not establish compressed size as the cause.
             trim_paths="$(sed -n '/^RECOVERY_TRIM_PATHS="/,/^"$/p' "${boot_script}" | sed '1d;$d')"
             recovery_essentials="$(sed -n '/^RECOVERY_ESSENTIALS="/,/^"$/p' "${boot_script}" | sed '1d;$d')"
             if [[ -z "${trim_paths}" || -z "${recovery_essentials}" ]]; then
@@ -490,21 +600,19 @@ else
 fi
 
 note "combined ramdisk limit and AVB shape"
-# Measured on the device and confirmed by the reference tree: platform +
-# recovery ramdisks together above 62,000,000 bytes stop booting — the kernel
-# unpacks the initramfs at ramdisk_addr and runs into the next reservation. With
-# the platform kept verbatim and recompressed as zstd, a PBRP-sized recovery
-# fragment lands around 55 MB. The guard belongs in the packer.
+# Protective packaging guard, not a measured physical-memory boundary. Prior
+# tests changed contents as well as compressed size, and no live memory map or
+# boot log establishes that reservation overlap caused those failures.
 limit="$(sed -n 's/^COMBINED_RAMDISK_LIMIT=\([0-9][0-9]*\).*/\1/p' "${boot_script}" | head -1)"
 if [[ "${limit}" == "62000000" ]] && grep -q 'combined < COMBINED_RAMDISK_LIMIT' "${boot_script}"; then
-    pass "make-vendor-boot.sh refuses a combined ramdisk of ${limit} bytes or more"
+    pass "make-vendor-boot.sh enforces the protective ${limit}-byte combined-ramdisk guard"
 else
-    fail "make-vendor-boot.sh no longer enforces the ${limit:-measured} combined-ramdisk limit"
+    fail "make-vendor-boot.sh no longer enforces the ${limit:-configured} protective combined-ramdisk guard"
 fi
 
 # The stock image carries an unsigned AVB hash footer (algorithm NONE, 704-byte
-# vbmeta). Signing with the AOSP test key produced a 2112-byte vbmeta with a
-# public key this bootloader has never accepted, so the packer must not do it.
+# vbmeta). Preserve that baseline shape; acceptance of the AOSP test key has not
+# been verified. This shape check is not a hardware boot or AVB-chain approval.
 signed_code="$(grep -v '^[[:space:]]*#' "${boot_script}")"
 if grep -q -- '--algorithm SHA256_RSA' <<< "${signed_code}" ||
    grep -q -- '--key' <<< "${signed_code}" ||
@@ -605,25 +713,25 @@ else
     fail "make-vendor-boot.sh pads the image to the full partition before signing, which avbtool refuses"
 fi
 
-# The bootconfig section is what carries the AVB-disabled override lines; the
-# packer has to be able to write it at all (the stock image has none).
+# An imported ROM profile may carry its own bootconfig. Check that the packer
+# can preserve/write the section; AVB-disabled does not override boot state.
 if grep -q 'bootconfig=None' "${boot_tool}" && grep -q -- '--bootconfig' "${boot_tool}" &&
    grep -q 'struct.pack_into("<I", header, 0x84C' "${boot_tool}"; then
     pass "vendor_boot_tool.py can write the vendor bootconfig section"
 else
-    fail "vendor_boot_tool.py cannot write a vendor bootconfig, so the AVB-disabled images cannot override the boot state"
+    fail "vendor_boot_tool.py cannot write a profile's vendor bootconfig"
 fi
 
-# The codec choice is the whole size fix: HOS must be zstd on both variants,
-# AOSP keeps its own fragment for AVB-enabled and is repacked LZ4 (its fstab has
-# to be edited) for AVB-disabled.
+# Current profile choices, not a proven compression requirement: HOS uses
+# Zstd PLATFORM; AOSP keeps its imported fragment or repacks its edited fstab
+# with LZ4. Changing profiles requires updating these consistency assertions.
 if grep -q 'build_profile HOS "${STOCK_IMAGE}" "${PLATFORM_RAMDISK}" "" "AVB-ENABLED" zstd 0' "${boot_script}" &&
    grep -q 'build_profile HOS "${STOCK_IMAGE}" "${PLATFORM_RAMDISK}" "" "AVB-DISABLED" zstd 1' "${boot_script}" &&
    grep -q '"AVB-ENABLED" keep 0' "${boot_script}" &&
    grep -q '"AVB-DISABLED" lz4 1' "${boot_script}"; then
     pass "HOS is recompressed with zstd while AOSP keeps its own platform fragment"
 else
-    fail "the per-profile platform codec changed: HOS must be zstd, AOSP keep/lz4"
+    fail "the configured per-profile platform codecs changed; review the profile and its assertions"
 fi
 
 # No boot-state override any more: the ROMs these images target simply do not
@@ -736,19 +844,19 @@ else
             [[ -z "${mode}" ]] && continue
             [[ "${mode}" == "100755" ]] || direct_bad="${direct_bad} ${token}"
         done < <(tr ';|&(' '\n' <<< "${line}")
-    done < "${REPO_DIR}/.github/workflows/pbrp-build.yml"
+    done < <(cat "${REPO_DIR}/.github/workflows/pbrp-build.yml" \
+                  "${REPO_DIR}/.github/workflows/orangefox-build.yml")
     if [[ -z "${direct_bad}" ]]; then
-        pass "every script the workflow executes directly is committed 100755"
+        pass "every script the workflows execute directly is committed 100755"
     else
         fail "workflow executes non-executable file(s):${direct_bad}"
     fi
 
-    # 2. What init execs must be executable in the ramdisk too. Every copy
-    #    destination under a bin/ directory is a program init or a service
-    #    starts with execve, which fails with EACCES on a 0644 file: a
-    #    non-executable tee-supplicant takes the TEE services, weaver and touch
-    #    down with it, and only at runtime. The reference port commits exactly
-    #    these as 100755.
+    # 2. Keep executable bits as source-tree hygiene, not packed-mode proof:
+    #    Android mkbootfs/fs_config can normalize bin paths to 0755. The cached
+    #    six vendor entrypoints are executable despite /sdcard reporting 0660.
+    #    Verify actual cpio modes/owners, directory traversal and SELinux before
+    #    execution; neither this Git-index check nor source chmod covers that.
     if [[ -n "${dests:-}" && -n "${sources:-}" ]]; then
         read -r -a src_list <<< "${sources}"
         read -r -a dst_list <<< "${dests}"
@@ -775,10 +883,10 @@ fi
 
 note "AVB fingerprint and region"
 # The footer property names the firmware the platform fragment came from. The
-# build's own fingerprint is not the same thing: this tree builds as a Chinese
-# revision, while the prebuilt platform, the DTB and the vbmeta chain on the
-# device are the global OS3.0.302.0.WOJMIXM dump. The packer therefore copies
-# the stock value instead of the build's, so an image can never mix regions.
+# build's own fingerprint is not the same thing. It previously named a Chinese
+# revision while the baseline was Global OS3.0.302.0.WOJMIXM. Copying the stock
+# footer property prevents that metadata mismatch; it does not independently
+# establish the provenance of every blob/module or make region mixing safe.
 if grep -q 'vendor_boot_tool.py" avb-prop' "${boot_script}" &&
    grep -q 'com.android.build.vendor_boot.fingerprint' "${boot_script}"; then
     pass "make-vendor-boot.sh copies the AVB fingerprint out of the stock footer"
@@ -794,13 +902,72 @@ if [[ -s "${stock_image}" ]] &&
     else
         fail "the stock prebuilt is not the global MIXM image: ${stock_fp}"
     fi
-    if grep -vE '^[[:space:]]*#' "${DEVICE_DIR}/pb_rodin.mk" 2>/dev/null | grep -q 'WOJCNXM'; then
-        fail "pb_rodin.mk still names the Chinese WOJCNXM revision while the prebuilts are global"
+    region_bad=""
+    for product in pb_rodin.mk twrp_rodin.mk; do
+        if grep -vE '^[[:space:]]*#' "${DEVICE_DIR}/${product}" 2>/dev/null | grep -q 'WOJCNXM'; then
+            region_bad="${region_bad} ${product}"
+        fi
+    done
+    if [[ -z "${region_bad}" ]]; then
+        pass "the product fingerprints do not name a different region than the prebuilts"
     else
-        pass "the product fingerprint does not name a different region than the prebuilts"
+        fail "${region_bad# } name the Chinese WOJCNXM revision while the prebuilts are global"
     fi
 else
     echo "  skip  no stock image with an AVB footer, cannot read its fingerprint"
+fi
+
+note "OrangeFox product"
+# The OrangeFox product must stay separate from the PBRP product: same board
+# values, different product inheritance, API level and packer. These are
+# structural checks; they do not prove the build compiles.
+ofox_product="${DEVICE_DIR}/twrp_rodin.mk"
+ofox_board="${DEVICE_DIR}/fox_rodin.mk"
+ofox_problem=""
+for needle in \
+    'vendor/twrp/config/common.mk' \
+    'device/xiaomi/rodin/device.mk' \
+    'product/core_64_bit.mk' \
+    'product/full_base.mk' \
+    'PRODUCT_SHIPPING_API_LEVEL := 35' \
+    'PRODUCT_OTA_ENFORCE_VINTF_KERNEL_REQUIREMENTS := false' \
+    'OS3.0.302.0.WOJMIXM'
+do
+    grep -qF -- "${needle}" "${ofox_product}" || ofox_problem="${ofox_problem} ${needle}"
+done
+if [[ -z "${ofox_problem}" ]]; then
+    pass "twrp_rodin.mk inherits the OrangeFox common config at measured API 35"
+else
+    fail "twrp_rodin.mk is missing:${ofox_problem}"
+fi
+
+ofox_problem=""
+for needle in \
+    'FOX_TARGET_DEVICES := rodin' \
+    'OF_USE_LZ4_COMPRESSION := 1' \
+    'OF_ENABLE_LPTOOLS := 1' \
+    'OF_USE_LEGACY_BATTERY_SERVICES := 1' \
+    'OF_SCREEN_H := 2400'
+do
+    grep -qF -- "${needle}" "${ofox_board}" || ofox_problem="${ofox_problem} ${needle}"
+done
+if [[ -z "${ofox_problem}" ]]; then
+    pass "fox_rodin.mk carries the reviewed board flags"
+else
+    fail "fox_rodin.mk is missing:${ofox_problem}"
+fi
+
+product_problem=""
+grep -qF '$(LOCAL_DIR)/twrp_rodin.mk' "${DEVICE_DIR}/AndroidProducts.mk" ||
+    product_problem="${product_problem} AndroidProducts.mk"
+grep -qF 'lunch twrp_rodin-bp2a-eng' "${REPO_DIR}/.github/workflows/orangefox-build.yml" ||
+    product_problem="${product_problem} workflow-lunch"
+grep -qF 'vendor/twrp/config/common.mk' "${DEVICE_DIR}/vendorsetup.sh" ||
+    product_problem="${product_problem} vendorsetup-gate"
+if [[ -z "${product_problem}" ]]; then
+    pass "the OrangeFox product is registered and its env exports are gated"
+else
+    fail "the OrangeFox product registration is incomplete:${product_problem}"
 fi
 
 note "diagnostics keep the recovery payload"
@@ -821,11 +988,11 @@ else
     pass "the clean images keep the recovery payload but not system/bin/init"
 fi
 
-note "private recovery runtime regression tests"
-if python3 -m unittest discover -s "${REPO_DIR}/tools/tests" -p 'test_recovery_runtime.py'; then
-    pass "private runtime staging and mixed-library rejection tests pass"
+note "recovery runtime, packaging and collection regression tests"
+if python3 -m unittest discover -s "${REPO_DIR}/tools/tests"; then
+    pass "runtime, disposable packaging and reference-only collection tests pass"
 else
-    fail "private runtime regression tests failed"
+    fail "recovery tool regression tests failed"
 fi
 if ! grep -qxF 'system/lib64/libprotobuf-cpp-lite.so' <<< "${trim_paths:-}" &&
    grep -qxF 'system/lib64/libprotobuf-cpp-lite.so' <<< "${recovery_essentials:-}"; then
@@ -839,4 +1006,4 @@ printf 'checks: %d, failures: %d\n' "${CHECKS}" "${FAILURES}"
 if [[ "${FAILURES}" -gt 0 ]]; then
     exit 1
 fi
-echo "tree is consistent"
+echo "tree consistency only; hardware boot is not certified"

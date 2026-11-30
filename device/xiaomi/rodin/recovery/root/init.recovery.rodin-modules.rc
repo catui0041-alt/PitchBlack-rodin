@@ -1,7 +1,10 @@
 # Packages the recovery-only modules into the vendor_boot image.
 # Only present when prebuilt/modules contains at least one .ko file.
+# Blocked pending recovery-specific SCP/touch validation. Importing this file
+# must not let class_start launch the unverified module loader.
 
 service rodin_recovery_modules /system/bin/load-touch-modules.sh
+    disabled
     class late_start
     user root
     group root

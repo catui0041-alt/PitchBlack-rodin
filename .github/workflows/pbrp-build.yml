@@ -102,7 +102,7 @@ jobs:
             liblz4-tool libncurses-dev libsdl1.2-dev libssl-dev libxml2 \
             libxml2-utils lz4 openjdk-17-jdk-headless pngcrush \
             python-is-python3 python3 ripgrep rsync schedtool squashfs-tools \
-            unzip xsltproc zip zlib1g-dev zstd
+            unzip xsltproc zip zlib1g-dev zstd patchelf
           sudo apt-get clean
           java_home="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
           test -x "${java_home}/bin/java"
@@ -303,7 +303,7 @@ jobs:
           bash device/xiaomi/rodin/tools/import-aosp-vendor-boot.sh /tmp/aosp_vendor_boot.img \
             2>&1 | tee -a "$GITHUB_WORKSPACE/pbrp-build.log"
 
-      - name: Assemble the four flashable images
+      - name: Assemble experimental image profiles
         shell: bash
         working-directory: ${{ env.PBRP_TOP }}
         run: |
@@ -321,6 +321,8 @@ jobs:
           # committed from phones, where the filesystem has no executable bit
           # to commit, and a 0644 script fails here with exit code 126 after
           # the whole build has already succeeded.
+          # The packer uses disposable roots and publishes only after every
+          # requested profile/check succeeds. This is not hardware approval.
           bash device/xiaomi/rodin/tools/make-vendor-boot.sh $flags \
             --profile all --out-dir "$PBRP_TOP/out/target/product/rodin" \
             2>&1 | tee -a "$GITHUB_WORKSPACE/pbrp-build.log"
@@ -385,15 +387,10 @@ jobs:
             echo "- PBRP branch: ${{ inputs.pbrp_branch || 'android-14.0' }}"
             echo "- run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo ""
-            echo "Experimental images: CI success does not prove hardware boot. Keep a matching stock rollback."
-            flash_image="vendor_boot-rodin-HOS-AVB-ENABLED.img"
-            if [ "${{ inputs.diagnostics || github.event_name == 'push' }}" = "true" ]; then
-              flash_image="vendor_boot-rodin-DIAG-ZSTD-PBRP-ISOLATED.img"
-            fi
-            echo "Flash: fastboot getvar current-slot"
-            echo "       fastboot flash vendor_boot_a ${flash_image}"
-            echo "       fastboot reboot        # (or 'fastboot reboot recovery')"
-            echo "       use vendor_boot_b if current-slot says b"
+            echo "NOT APPROVED FOR FLASHING: CI success does not prove hardware boot."
+            echo "The HOS release names and vendor_boot-rodin.img still use the old mixed runtime, reported to hang."
+            echo "ISOLATED is an experimental candidate, not a verified release."
+            echo "Do not ask the tester to flash another image before artifact audit and an agreed test."
             if [ "${{ inputs.diagnostics || github.event_name == 'push' }}" = "true" ]; then
               echo ""
               echo "Diagnostic controls (not a request to flash all of them):"
@@ -403,8 +400,8 @@ jobs:
               echo "  4. vendor_boot-rodin-DIAG-STOCKPLATFORM-PBRP-CLEAN.img   control only: known mixed-library ABI issue"
               echo "  5. vendor_boot-rodin-DIAG-ZSTD-PBRP-CLEAN.img           control only: known mixed-library ABI issue"
               echo "  Candidate: vendor_boot-rodin-DIAG-ZSTD-PBRP-ISOLATED.img"
-              echo "    Private PBRP libraries for recovery/adbd/fastbootd; stock first-stage runtime."
-              echo "    Do not repeat the controls blindly. Test one verified candidate with a matching stock rollback."
+              echo "    Embedded private RUNPATH; stock first-stage runtime."
+              echo "    Do not repeat the controls blindly; keep a matching stock rollback."
             fi
             echo "This is an unofficial build of the PitchBlack Recovery Project."
           } > "$GITHUB_WORKSPACE/artifacts/build-info.md"
