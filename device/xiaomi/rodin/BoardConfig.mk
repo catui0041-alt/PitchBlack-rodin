@@ -222,5 +222,5 @@ PRODUCT_SOONG_NAMESPACES += $(DEVICE_PATH)
 
 # ----------------------------------------------------------------------- PBRP
 PB_MAINTAINER := nader
-PB_TORCH_PATH := /sys/class/leds/led:torch_0
+PB_TORCH_PATH := "/sys/class/leds/led:torch_0"
 PB_TORCH_MAX_BRIGHTNESS := 100
