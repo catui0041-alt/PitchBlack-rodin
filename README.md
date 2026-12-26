@@ -36,7 +36,7 @@ Builds produce:
 
 - `PBRP-rodin-Universal-AVB-ENABLED.img` — universal `vendor_boot` image with unsigned AVB hash footer.
 - `PBRP-rodin-Universal-AVB-DISABLED.img` — universal `vendor_boot` image with AVB fstab flags stripped.
-- `rodin-repack.sh` + `rodin_vbpatch` — standalone Termux / MT Manager repacker that preserves your current ROM/kernel platform modules, DTB, bootconfig, and cmdline, and outputs `/sdcard/Download/PBRP-rodin-repacked_<slot>.img` for Fastboot flashing.
+- `PBRP-rodin-Universal-KernelFlasher.zip` — AnyKernel3-style repack ZIP that preserves your current ROM/kernel platform modules, DTB, bootconfig, and cmdline while injecting PitchBlack Recovery.
 - `RODIN-PBRP-SHA256SUMS.txt` — release SHA-256 checksums.
 
 Prebuilt baseline checksums are listed in [`SHA256S.txt`](SHA256S.txt).
@@ -45,40 +45,12 @@ Prebuilt baseline checksums are listed in [`SHA256S.txt`](SHA256S.txt).
 
 Make sure your bootloader is unlocked and keep a backup of your stock `vendor_boot.img` before flashing.
 
-### Method 1 — Fastboot (Direct)
-
 ```bash
 fastboot flash vendor_boot PBRP-rodin-Universal-AVB-DISABLED.img
-```
-
-```bash
 fastboot reboot recovery
 ```
 
-### Method 2 — Custom Repack via `rodin-repack.sh` (Termux / MT Manager) + Fastboot
-
-> **Why Fastboot is still required:** On `rodin` (MT6899), the bootloader enables UFS hardware write protection on `vendor_boot` (`Sense Key 0x7 / ASC 0x27`) while Android is booted, so no root app can overwrite `vendor_boot` directly from inside booted Android.
-
-1. Place `rodin-repack.sh`, `rodin_vbpatch`, and `PBRP-rodin-Universal-AVB-DISABLED.img` in `/sdcard/Download/`.
-
-2. Run in **Termux** or **MT Manager**:
-
-   ```bash
-   sh /sdcard/Download/rodin-repack.sh
-   ```
-
-   - Option `1`: dump your active `vendor_boot` (root) and save a backup automatically.
-   - Option `2`: select any `vendor_boot.img` file (**no root needed**).
-
-3. Flash the generated image (`/sdcard/Download/PBRP-rodin-repacked_a.img`, or `_b.img` on Slot B) via **Fastboot** (PC, or another phone with **Bugjaeger + OTG**):
-
-   ```bash
-   fastboot flash vendor_boot PBRP-rodin-repacked_a.img
-   ```
-
-   ```bash
-   fastboot reboot recovery
-   ```
+If you run a kernel/ROM whose platform modules are not listed above, flash `PBRP-rodin-Universal-KernelFlasher.zip` from a kernel flasher app instead of overwriting `vendor_boot` directly.
 
 ## Building
 
@@ -107,6 +79,15 @@ device/xiaomi/rodin/                    PBRP device tree, prebuilts, init script
 tools/                                  Verification script, swap helper, Windows safety helper, tests
 SHA256S.txt                             Prebuilt SHA-256 checksums
 ```
+
+## Technical Notes & References
+
+Lessons applied from community PBRP MediaTek recovery trees:
+
+- **Private runtime isolation (`rodin-compat`):** Inspired by [`recovery_device_xiaomi_everpal`](https://github.com/anasvhora284/recovery_device_xiaomi_everpal), PBRP `android-14.0` keeps its own native `/system/lib64/libc++.so` while staging AOSP 16 `libc++.so` (`__libcpp_verbose_abort`) and `android.system.suspend-V1-ndk.so` under `/system/lib64/rodin-compat/`. Only the firmware-built MT6899 HALs (`boot`, `keymint@3.0`, `gatekeeper`, `weaver`, `secure_element`, `touchfeature`) receive that `DT_RUNPATH` via `patchelf`.
+- **VINTF cleanup:** Based on [`device_lenovo_tb373fu_pitchblack`](https://github.com/Yeet-Masta/device_lenovo_tb373fu_pitchblack), duplicate `vendor/etc/vintf/manifest/android.hardware.boot@1.1.xml` is removed when `1.2.xml` is present to avoid `libvintf` conflicts.
+- **Security patch level warning:** Both reference trees note that KeyMint binds encryption keys to `ro.build.version.security_patch` / `release`. Future revisions should prefer dynamic ROM prop matching (`prepdecrypt`) instead of hardcoded future dates (`2099-12-31`).
+- **`vendor_boot` write protection:** On `rodin` (MT6899), the bootloader enforces UFS hardware write protection (`Sense Key 0x7 / ASC 0x27`) on `vendor_boot` while Android is booted, so final flashing always requires Fastboot (PC or Bugjaeger + OTG).
 
 ## Credits
 
