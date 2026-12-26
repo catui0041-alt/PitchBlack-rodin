@@ -36,7 +36,7 @@ Builds produce:
 
 - `PBRP-rodin-Universal-AVB-ENABLED.img` — universal `vendor_boot` image with unsigned AVB hash footer.
 - `PBRP-rodin-Universal-AVB-DISABLED.img` — universal `vendor_boot` image with AVB fstab flags stripped.
-- `PBRP-rodin-Universal-KernelFlasher.zip` — AnyKernel3-style repack ZIP that preserves your current ROM/kernel platform modules, DTB, bootconfig, and cmdline while injecting PitchBlack Recovery.
+- `PBRP-rodin-Universal-KernelFlasher.zip` — on-device repack ZIP that backs up your stock `vendor_boot`, preserves your current ROM/kernel platform modules, DTB, bootconfig, and cmdline, and saves a custom image to `/sdcard/Download/PBRP-rodin-repacked_<slot>.img` for Fastboot flashing.
 - `RODIN-PBRP-SHA256SUMS.txt` — release SHA-256 checksums.
 
 Prebuilt baseline checksums are listed in [`SHA256S.txt`](SHA256S.txt).
@@ -45,12 +45,37 @@ Prebuilt baseline checksums are listed in [`SHA256S.txt`](SHA256S.txt).
 
 Make sure your bootloader is unlocked and keep a backup of your stock `vendor_boot.img` before flashing.
 
+### Method 1 — Fastboot (Direct)
+
 ```bash
 fastboot flash vendor_boot PBRP-rodin-Universal-AVB-DISABLED.img
+```
+
+```bash
 fastboot reboot recovery
 ```
 
-If you run a kernel/ROM whose platform modules are not listed above, flash `PBRP-rodin-Universal-KernelFlasher.zip` from a kernel flasher app instead of overwriting `vendor_boot` directly.
+### Method 2 — Custom Repack via [Kernel Flasher (Root)](https://github.com/fatalcoder524/KernelFlasher/releases) + Fastboot
+
+> **Why Fastboot is still required:** On `rodin` (MT6899), the bootloader enables UFS hardware write protection on `vendor_boot` (`Sense Key 0x7 / ASC 0x27`) while Android is booted, so no root app can overwrite `vendor_boot` directly from inside booted Android.
+
+1. Flash `PBRP-rodin-Universal-KernelFlasher.zip` in Kernel Flasher. It automatically backs up your stock `vendor_boot`, repacks PitchBlack Recovery with your exact ROM/kernel modules, DTB, and bootconfig, and saves the custom image to:
+
+   ```text
+   /sdcard/Download/PBRP-rodin-repacked_a.img
+   ```
+
+   *(or `PBRP-rodin-repacked_b.img` on Slot B)*
+
+2. Flash the generated image via **Fastboot** (from PC, or from another Android phone using **Bugjaeger + OTG**):
+
+   ```bash
+   fastboot flash vendor_boot PBRP-rodin-repacked_a.img
+   ```
+
+   ```bash
+   fastboot reboot recovery
+   ```
 
 ## Building
 
