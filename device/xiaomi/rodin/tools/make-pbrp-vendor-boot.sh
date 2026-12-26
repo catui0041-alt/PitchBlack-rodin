@@ -157,6 +157,54 @@ if [[ -n "${forbidden}" ]]; then
   first_stage_ramdisk/fstab.emmc instead (see device.mk)."
 fi
 
+# Remove duplicate HIDL boot@1.1 VINTF fragment when boot@1.2 is present.
+if [[ -f "${ROOT}/vendor/etc/vintf/manifest/android.hardware.boot@1.2.xml" && \
+      -f "${ROOT}/vendor/etc/vintf/manifest/android.hardware.boot@1.1.xml" ]]; then
+    echo "== removing duplicate VINTF manifest android.hardware.boot@1.1.xml"
+    rm -f "${ROOT}/vendor/etc/vintf/manifest/android.hardware.boot@1.1.xml"
+fi
+
+# Optional isolated AOSP 15/16 runtime compat libs for firmware-built rodin blobs
+# (libc++.so carrying __libcpp_verbose_abort and android.system.suspend-V1-ndk.so).
+# Keeps PBRP's native /system/lib64/libc++.so untouched.
+if [[ -n "${RODIN_COMPAT_LIB_DIR:-}" && -d "${RODIN_COMPAT_LIB_DIR}" ]]; then
+    echo "== staging private rodin-compat runtime libs and patching DT_RUNPATH"
+    mkdir -p "${ROOT}/system/lib64/rodin-compat"
+    cp -f "${RODIN_COMPAT_LIB_DIR}/libc++.so" "${ROOT}/system/lib64/rodin-compat/libc++.so"
+    if [[ -f "${RODIN_COMPAT_LIB_DIR}/android.system.suspend-V1-ndk.so" ]]; then
+        cp -f "${RODIN_COMPAT_LIB_DIR}/android.system.suspend-V1-ndk.so" \
+              "${ROOT}/system/lib64/rodin-compat/android.system.suspend-V1-ndk.so"
+        if [[ ! -e "${ROOT}/system/lib64/android.system.suspend-V1-ndk.so" ]]; then
+            cp -f "${RODIN_COMPAT_LIB_DIR}/android.system.suspend-V1-ndk.so" \
+                  "${ROOT}/system/lib64/android.system.suspend-V1-ndk.so"
+        fi
+    fi
+    if command -v patchelf >/dev/null 2>&1; then
+        compat_rpath="/system/lib64/rodin-compat:/system/lib64/rodin-touch:/vendor/lib64:/system/lib64:/system/lib64/bootstrap"
+        for target in \
+            "system/bin/hw/android.hardware.boot-service.mtk_recovery" \
+            "vendor/bin/hw/android.hardware.security.keymint@3.0-service.mitee" \
+            "vendor/bin/hw/android.hardware.gatekeeper-service.mitee" \
+            "vendor/bin/hw/android.hardware.weaver-service.nxp" \
+            "vendor/bin/hw/vendor.xiaomi.hardware.secure_element-service" \
+            "system/bin/vendor.xiaomi.hw.touchfeature-service-recovery" \
+            "system/lib64/ese_weaver.nxp.so" \
+            "system/lib64/libjc_keymint_transport.nxp.so"
+        do
+            if [[ -f "${ROOT}/${target}" && ! -L "${ROOT}/${target}" ]]; then
+                patchelf --set-rpath "${compat_rpath}" "${ROOT}/${target}"
+            fi
+        done
+        for so in "${ROOT}/vendor/lib64"/*.so "${ROOT}/system/lib64/rodin-touch"/*.so; do
+            if [[ -f "${so}" && ! -L "${so}" ]]; then
+                patchelf --set-rpath "${compat_rpath}" "${so}" 2>/dev/null || true
+            fi
+        done
+    else
+        die "patchelf is required when RODIN_COMPAT_LIB_DIR is set"
+    fi
+fi
+
 # Essentials are the programs the PBRP second stage actually executes.
 # This is existence/shape checking only; it does not certify runtime behaviour.
 essentials="
