@@ -165,7 +165,6 @@ system/bin/init
 system/bin/recovery
 system/bin/linker64
 system/bin/keystore2
-system/bin/se_omapi
 system/bin/fastbootd
 system/lib64/libc.so
 system/lib64/libm.so
