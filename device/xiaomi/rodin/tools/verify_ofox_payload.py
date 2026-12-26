@@ -51,6 +51,9 @@ REQUIRED_VENDOR_HALS: dict[tuple[str, str], str] = {
     ("aidl", "android.hardware.gatekeeper"): "IGatekeeper/default",
     ("aidl", "android.hardware.weaver"): "IWeaver/default",
     ("aidl", "android.hardware.secure_element"): "ISecureElement/eSE1",
+}
+
+OPTIONAL_VENDOR_HALS: dict[tuple[str, str], str] = {
     ("aidl", "android.se.omapi"): "ISecureElementService/default",
 }
 
@@ -86,31 +89,30 @@ ENTRYPOINT_SEARCH_DIRS: list[tuple[str, tuple[str, ...]]] = [
     ("system/bin/logd", ("system/lib64", "system/lib64/bootstrap")),
     ("system/bin/logcat", ("system/lib64", "system/lib64/bootstrap")),
     ("system/bin/keystore2", ("system/lib64", "system/lib64/bootstrap")),
-    ("system/bin/se_omapi", ("system/lib64", "system/lib64/bootstrap")),
     (
         "system/bin/hw/android.hardware.boot-service.mtk_recovery",
-        ("system/lib64", "system/lib64/bootstrap", "vendor/lib64"),
+        ("system/lib64/rodin-compat", "system/lib64", "system/lib64/bootstrap", "vendor/lib64"),
     ),
     ("vendor/bin/tee-supplicant", ("vendor/lib64", "system/lib64", "system/lib64/bootstrap")),
     (
         "vendor/bin/hw/android.hardware.security.keymint@3.0-service.mitee",
-        ("vendor/lib64", "system/lib64", "system/lib64/bootstrap"),
+        ("system/lib64/rodin-compat", "vendor/lib64", "system/lib64", "system/lib64/bootstrap"),
     ),
     (
         "vendor/bin/hw/android.hardware.gatekeeper-service.mitee",
-        ("vendor/lib64", "system/lib64", "system/lib64/bootstrap"),
+        ("system/lib64/rodin-compat", "vendor/lib64", "system/lib64", "system/lib64/bootstrap"),
     ),
     (
         "vendor/bin/hw/android.hardware.weaver-service.nxp",
-        ("vendor/lib64", "system/lib64", "system/lib64/bootstrap"),
+        ("system/lib64/rodin-compat", "vendor/lib64", "system/lib64", "system/lib64/bootstrap"),
     ),
     (
         "vendor/bin/hw/vendor.xiaomi.hardware.secure_element-service",
-        ("vendor/lib64", "system/lib64", "system/lib64/bootstrap"),
+        ("system/lib64/rodin-compat", "vendor/lib64", "system/lib64", "system/lib64/bootstrap"),
     ),
     (
         "system/bin/vendor.xiaomi.hw.touchfeature-service-recovery",
-        ("system/lib64/rodin-touch", "system/lib64", "system/lib64/bootstrap", "vendor/lib64"),
+        ("system/lib64/rodin-compat", "system/lib64/rodin-touch", "system/lib64", "system/lib64/bootstrap", "vendor/lib64"),
     ),
 ]
 
