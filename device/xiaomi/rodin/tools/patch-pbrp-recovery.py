@@ -123,7 +123,7 @@ def patch_soong_gomemlimit(source_root: Path) -> None:
             "\t}\n"
             '\t// soong_build is started with "env -i", so the Go runtime\'s memory limit has to be\n'
             "\t// passed explicitly.\n"
-            '\tif v, ok := config.Environment().Get("GOMEMLIMIT"); ok {\n'
+            '\tif v, ok := pb.config.Environment().Get("GOMEMLIMIT"); ok {\n'
             '\t\tinvocationEnv["GOMEMLIMIT"] = v\n'
             "\t}\n"
             "\n"
