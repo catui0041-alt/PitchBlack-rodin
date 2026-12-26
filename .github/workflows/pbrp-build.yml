@@ -263,9 +263,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$PBRP_TOP/device"
+          mkdir -p "$PBRP_TOP/device/xiaomi/rodin"
           rsync -a --delete --exclude .git --exclude .github \
-            "$GITHUB_WORKSPACE/device-tree/device/" "$PBRP_TOP/device/"
+            "$GITHUB_WORKSPACE/device-tree/device/xiaomi/rodin/" "$PBRP_TOP/device/xiaomi/rodin/"
           test -f "$PBRP_TOP/device/xiaomi/rodin/pb_rodin.mk"
 
       - name: Apply PBRP rodin source patches
