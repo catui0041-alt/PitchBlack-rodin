@@ -104,6 +104,7 @@ class TestPatchPbrpRecovery(unittest.TestCase):
             self.assertIn("rodin: prefer the highest compatible patchlevel", first_stage)
 
             soong = (root / "build/soong/ui/build/soong.go").read_text(encoding="utf-8")
+            self.assertIn('pb.config.Environment().Get("GOMEMLIMIT")', soong)
             self.assertIn('invocationEnv["GOMEMLIMIT"] = v', soong)
 
             init_rc = (root / "bootable/recovery/etc/init.rc").read_text(encoding="utf-8")
