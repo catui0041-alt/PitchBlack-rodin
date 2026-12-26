@@ -132,7 +132,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cpio lz4 python3 rsync unzip zip zstd
+            cpio curl lz4 patchelf python3 rsync unzip zip zstd
           sudo apt-get clean
 
       - name: Install host packages
@@ -399,7 +399,20 @@ jobs:
         run: |
           set -euo pipefail
           export TMPDIR="$GITHUB_WORKSPACE/pbrp-work"
-          install -d "$TMPDIR"
+          install -d "$TMPDIR" "$TMPDIR/compat-libs" "$TMPDIR/ofox-rec"
+          # Extract AOSP 16 libc++.so + android.system.suspend-V1-ndk.so for the
+          # isolated rodin-compat runtime so firmware-built MT6899 HALs resolve
+          # __libcpp_verbose_abort without replacing PBRP's native libc++.so.
+          ofox_url="https://github.com/nader295/OrangeFox-rodin/releases/download/rodin-build-3-1/OrangeFox-rodin-Universal-AVB-DISABLED.img"
+          curl -fsSL --retry 3 -o "$TMPDIR/ofox_ref.img" "$ofox_url"
+          python3 device/xiaomi/rodin/tools/vendor_boot_tool.py extract-ramdisk \
+            --type 2 --out "$TMPDIR/ofox_rec.lz4" "$TMPDIR/ofox_ref.img"
+          ( cd "$TMPDIR/ofox-rec" && lz4 -d -q "$TMPDIR/ofox_rec.lz4" - | cpio -idmu --quiet \
+              system/lib64/libc++.so system/lib64/android.system.suspend-V1-ndk.so )
+          cp -f "$TMPDIR/ofox-rec/system/lib64/libc++.so" "$TMPDIR/compat-libs/"
+          cp -f "$TMPDIR/ofox-rec/system/lib64/android.system.suspend-V1-ndk.so" "$TMPDIR/compat-libs/"
+          rm -rf "$TMPDIR/ofox_ref.img" "$TMPDIR/ofox_rec.lz4" "$TMPDIR/ofox-rec"
+          export RODIN_COMPAT_LIB_DIR="$TMPDIR/compat-libs"
           bash device/xiaomi/rodin/tools/make-pbrp-vendor-boot.sh \
             --both-avb \
             --profile universal \
