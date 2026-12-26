@@ -1,0 +1,586 @@
+name: Build PBRP for rodin
+
+# Cloud build for PitchBlack Recovery Project (PBRP) on POCO X7 Pro /
+# Redmi Turbo 4 (rodin), MediaTek MT6899.
+#
+# Manual dispatch only. A successful CI run confirms the pinned PBRP sources
+# compile, the universal vendor_boot packer passes static checks, and the
+# AnyKernel3-style KernelFlasher ZIP verifies cleanly.
+
+on:
+  workflow_dispatch:
+    inputs:
+      pbrp_branch:
+        description: PBRP manifest branch
+        required: true
+        default: android-14.0
+        type: choice
+        options:
+          - android-14.0
+      runner:
+        description: GitHub runner label
+        required: true
+        default: ubuntu-24.04
+        type: choice
+        options:
+          - ubuntu-24.04
+      build_jobs:
+        description: Ninja jobs; 0 = auto (capped at 3 on hosted 16 GB runners)
+        required: true
+        default: "0"
+        type: string
+      repack_only:
+        description: Skip AOSP compile and repack cached recovery root + latest scripts/modules (~5 min)
+        required: false
+        default: false
+        type: boolean
+      publish_release:
+        description: Publish clean 4-asset GitHub Release on success
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pbrp-rodin-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PBRP_TOP: ${{ github.workspace }}/PBRP
+  CCACHE_DIR: ${{ github.workspace }}/PBRP/out/ccache
+  CCACHE_MAXSIZE: 5G
+
+jobs:
+  vbpatch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the device tree
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install cross-compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            file gcc gcc-aarch64-linux-gnu libc6-dev-arm64-cross zstd
+
+      - name: Test and cross-compile rodin_vbpatch
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh -n device/xiaomi/rodin/installer/anykernel.sh
+          python3 -m unittest tools.tests.test_vbpatch
+          install -d out
+          aarch64-linux-gnu-gcc -O2 -static -Wall -Wextra -Werror \
+            -o out/rodin_vbpatch \
+            device/xiaomi/rodin/tools/rodin-vbpatch/rodin_vbpatch.c
+          chmod 755 out/rodin_vbpatch
+          file_out="$(file out/rodin_vbpatch)"
+          echo "$file_out"
+          echo "$file_out" | grep -q 'ARM aarch64'
+          echo "$file_out" | grep -q 'statically linked'
+          ls -lh out/rodin_vbpatch
+
+      - name: Upload rodin_vbpatch binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: rodin-vbpatch-aarch64
+          path: out/rodin_vbpatch
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    needs: vbpatch
+    runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
+    timeout-minutes: 360
+    steps:
+      - name: Check out the device tree
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          path: device-tree
+
+      - name: Free runner disk space
+        if: ${{ !inputs.repack_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo systemctl stop docker docker.socket containerd 2>/dev/null || true
+          sudo rm -rf \
+            /usr/local/lib/android /opt/hostedtoolcache /usr/share/dotnet \
+            /usr/local/.ghcup /opt/ghc /usr/share/swift /usr/local/share/boost \
+            /usr/lib/jvm /opt/az /usr/local/share/powershell /usr/share/miniconda \
+            /opt/google /usr/share/sbt /usr/share/kotlinc /usr/lib/google-cloud-sdk \
+            /usr/local/lib/node_modules /usr/local/share/chromium \
+            /opt/microsoft /usr/local/share/vcpkg /usr/local/julia* \
+            /usr/local/aws-cli /usr/local/aws-sam-cli /usr/local/lib/heroku \
+            /usr/share/gradle* /usr/share/apache-maven* /usr/share/rust \
+            /opt/pipx /usr/local/graalvm /var/lib/docker \
+            /var/cache/apt/archives/* 2>/dev/null || true
+          df -h "$GITHUB_WORKSPACE" | tail -1
+
+      - name: Install host packages (repack_only)
+        if: ${{ inputs.repack_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cpio lz4 python3 rsync unzip zip zstd
+          sudo apt-get clean
+
+      - name: Install host packages
+        if: ${{ !inputs.repack_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache cpio curl device-tree-compiler flex \
+            g++-multilib gcc-multilib git gnupg gperf imagemagick \
+            lib32ncurses-dev lib32readline-dev lib32z1-dev libelf-dev \
+            libncurses-dev libsdl1.2-dev libssl-dev \
+            libxml2-utils lz4 openjdk-17-jdk-headless pngcrush \
+            python-is-python3 python3 ripgrep rsync schedtool squashfs-tools \
+            unzip xsltproc zip zlib1g-dev zstd patchelf
+          sudo apt-get clean
+          java_home="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
+          test -x "${java_home}/bin/java"
+          echo "JAVA_HOME=${java_home}" >> "$GITHUB_ENV"
+
+      - name: Verify prebuilts
+        shell: bash
+        run: |
+          set -euo pipefail
+          tree="$GITHUB_WORKSPACE/device-tree"
+          test -s "$tree/device/xiaomi/rodin/prebuilt/vendor_boot_stock.img"
+          test "$(stat -c %s "$tree/device/xiaomi/rodin/prebuilt/vendor_boot_stock.img")" -eq 67108864
+          test -s "$tree/device/xiaomi/rodin/prebuilt/vendor_ramdisk00"
+          test -s "$tree/device/xiaomi/rodin/prebuilt/dtb/mt6899-rodin.dtb"
+          test -s "$tree/device/xiaomi/rodin/prebuilt/vendor_boot_profiles.json"
+          python3 "$tree/device/xiaomi/rodin/tools/vendor_boot_profiles.py" check-manifest
+          echo "prebuilts verified"
+
+      - name: Run unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/device-tree"
+          python3 -m unittest device/xiaomi/rodin/tools/test_patch_pbrp_recovery.py -v
+          bash -n device/xiaomi/rodin/vendorsetup.sh
+          bash -n device/xiaomi/rodin/tools/make-pbrp-vendor-boot.sh
+          sh -n device/xiaomi/rodin/installer/anykernel.sh
+
+      - name: Set up build swap
+        if: ${{ !inputs.repack_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          MIN_SWAP_GIB=14 bash "$GITHUB_WORKSPACE/device-tree/tools/setup-swap.sh"
+          free -h
+
+      - name: Check runner capacity
+        if: ${{ !inputs.repack_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          available_kib="$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR == 2 {print $4}')"
+          required_kib=$((38 * 1024 * 1024))
+          if [ -z "${available_kib}" ] || [ "${available_kib}" -lt "${required_kib}" ]; then
+            echo "::error::PBRP rodin needs at least 38 GiB free after runner cleanup; found $((available_kib / 1024 / 1024)) GiB."
+            exit 1
+          fi
+          df -h "$GITHUB_WORKSPACE" | tail -1
+          free -h
+
+      - name: Install repo tool
+        if: ${{ !inputs.repack_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          install -d "$HOME/bin"
+          curl --fail --location --retry 5 --retry-all-errors \
+            https://storage.googleapis.com/git-repo-downloads/repo --output "$HOME/bin/repo"
+          chmod +x "$HOME/bin/repo"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Sync PBRP sources
+        if: ${{ !inputs.repack_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$PBRP_TOP"
+          cd "$PBRP_TOP"
+          git config --global http.lowSpeedLimit 1
+          git config --global http.lowSpeedTime 600
+          repo init --no-repo-verify --depth=1 \
+            -u https://github.com/PitchBlackRecoveryProject/manifest_pb \
+            -b "${{ inputs.pbrp_branch || 'android-14.0' }}"
+          ( while sleep 60; do date -u '+%Y-%m-%dT%H:%M:%SZ sync heartbeat'; df -h "$GITHUB_WORKSPACE" | tail -1; done ) &
+          heartbeat=$!
+          trap 'kill "$heartbeat" 2>/dev/null || true' EXIT
+          sync_jobs=16
+          ok=0
+          for attempt in 1 2 3; do
+            if repo sync -c -j"${sync_jobs}" --retry-fetches=3 --no-clone-bundle --no-tags --optimized-fetch; then
+              ok=1; break
+            fi
+            echo "::warning::sync attempt ${attempt} failed, retrying"
+            sleep $((attempt * 20))
+          done
+          kill "$heartbeat" 2>/dev/null || true
+          trap - EXIT
+          [ "$ok" -eq 1 ]
+
+      - name: Drop repo object stores and check disk room
+        if: ${{ !inputs.repack_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Only remove git object stores: vendor/pb/build/tools/roomservice.py
+          # opens .repo/manifests/default.xml while parsing the build.
+          rm -rf "$PBRP_TOP/.repo/projects" "$PBRP_TOP/.repo/project-objects" \
+            "$PBRP_TOP/.repo/objects" 2>/dev/null || true
+          if [ ! -f "$PBRP_TOP/.repo/manifests/default.xml" ]; then
+            echo "::error::.repo/manifests/default.xml is missing; PBRP roomservice.py needs it."
+            exit 1
+          fi
+          available_kib="$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR == 2 {print $4}')"
+          available_gib=$((available_kib / 1024 / 1024))
+          echo "free after checkout: ${available_gib} GiB"
+          if [ "${available_gib}" -lt 22 ]; then
+            echo "::error::only ${available_gib} GiB free after sync; out/ needs ~22 GiB."
+            exit 1
+          fi
+
+      - name: Install rodin device tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$PBRP_TOP/device"
+          rsync -a --delete --exclude .git --exclude .github \
+            "$GITHUB_WORKSPACE/device-tree/device/" "$PBRP_TOP/device/"
+          test -f "$PBRP_TOP/device/xiaomi/rodin/pb_rodin.mk"
+
+      - name: Apply PBRP rodin source patches
+        if: ${{ !inputs.repack_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 "$PBRP_TOP/device/xiaomi/rodin/tools/patch-pbrp-recovery.py" "$PBRP_TOP"
+
+      - name: Prepare compiler cache directory
+        if: ${{ !inputs.repack_only }}
+        shell: bash
+        run: |
+          install -d "$CCACHE_DIR"
+
+      - name: Restore compiler cache
+        if: ${{ !inputs.repack_only }}
+        id: ccache_restore
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: pbrp-rodin-ccache-${{ runner.os }}-${{ inputs.pbrp_branch || 'android-14.0' }}-${{ hashFiles('device-tree/device/xiaomi/rodin/**', 'device-tree/.github/workflows/pbrp-build.yml') }}
+          restore-keys: |
+            pbrp-rodin-ccache-${{ runner.os }}-${{ inputs.pbrp_branch || 'android-14.0' }}-
+
+      - name: Configure compiler cache
+        if: ${{ !inputs.repack_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          install -d "$CCACHE_DIR"
+          ccache -M "$CCACHE_MAXSIZE"
+          ccache -z
+
+      - name: Build vendor_boot
+        if: ${{ !inputs.repack_only }}
+        shell: bash
+        working-directory: ${{ env.PBRP_TOP }}
+        env:
+          ALLOW_MISSING_DEPENDENCIES: "true"
+          GOGC: "20"
+          _JAVA_OPTIONS: -Xmx3g
+          USE_CCACHE: "1"
+          CCACHE_EXEC: /usr/bin/ccache
+          CCACHE_COMPILERCHECK: content
+          CCACHE_COMPRESS: "true"
+          BUILD_JOBS: ${{ inputs.build_jobs }}
+        run: |
+          set -euo pipefail
+          jobs="${BUILD_JOBS:-0}"
+          if ! [[ "$jobs" =~ ^[0-9]+$ ]]; then
+            echo "error: build_jobs must be a non-negative integer, got '${jobs}'" >&2
+            exit 2
+          fi
+          hosted_cap=3
+          if [ "$jobs" = "0" ]; then
+            jobs="$(nproc)"
+            if [ "$jobs" -gt "${hosted_cap}" ]; then jobs="${hosted_cap}"; fi
+          fi
+          mem_kib="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
+          mem_gib=$(( mem_kib / 1024 / 1024 ))
+          limit_gib=$(( mem_gib * 70 / 100 ))
+          if [ "${limit_gib}" -lt 8 ]; then limit_gib=8; fi
+          export GOMEMLIMIT="${limit_gib}GiB"
+          echo "building pb_rodin-eng with ${jobs} jobs on $(nproc) vCPUs (GOMEMLIMIT ${GOMEMLIMIT})"
+          export NINJA_ARGS="-j${jobs} -l${jobs}"
+          export SOONG_UI_NINJA_ARGS="$NINJA_ARGS"
+          export NINJA_HIGHMEM_NUM_JOBS=1
+          ( while sleep 60; do date -u '+%Y-%m-%dT%H:%M:%SZ build heartbeat'; df -h "$GITHUB_WORKSPACE" | tail -1; free -h; done ) &
+          heartbeat=$!
+          trap 'kill "$heartbeat" 2>/dev/null || true' EXIT
+          set +u
+          source build/envsetup.sh
+          lunch pb_rodin-eng
+          set -u
+          mka -j"${jobs}" vendorbootimage avbtool 2>&1 | tee "$GITHUB_WORKSPACE/pbrp-build.log"
+          kill "$heartbeat" 2>/dev/null || true
+          trap - EXIT
+          test -d out/target/product/rodin/recovery/root
+
+      - name: Save recovery root cache
+        if: ${{ !inputs.repack_only }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ env.PBRP_TOP }}/out/target/product/rodin/recovery/root
+            ${{ env.PBRP_TOP }}/out/host/linux-x86/bin/mkbootfs
+            ${{ env.PBRP_TOP }}/out/host/linux-x86/bin/avbtool
+            ${{ env.PBRP_TOP }}/out/host/linux-x86/lib64
+          key: pbrp-rodin-recovery-root-${{ runner.os }}-${{ inputs.pbrp_branch || 'android-14.0' }}-${{ hashFiles('device-tree/device/xiaomi/rodin/tools/patch-pbrp-recovery.py', 'device-tree/device/xiaomi/rodin/BoardConfig.mk', 'device-tree/device/xiaomi/rodin/device.mk', 'device-tree/device/xiaomi/rodin/pb_rodin.mk') }}
+
+      - name: Restore recovery root cache (repack_only)
+        if: ${{ inputs.repack_only }}
+        id: recovery_root_restore
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ env.PBRP_TOP }}/out/target/product/rodin/recovery/root
+            ${{ env.PBRP_TOP }}/out/host/linux-x86/bin/mkbootfs
+            ${{ env.PBRP_TOP }}/out/host/linux-x86/bin/avbtool
+            ${{ env.PBRP_TOP }}/out/host/linux-x86/lib64
+          key: pbrp-rodin-recovery-root-${{ runner.os }}-${{ inputs.pbrp_branch || 'android-14.0' }}-${{ hashFiles('device-tree/device/xiaomi/rodin/tools/patch-pbrp-recovery.py', 'device-tree/device/xiaomi/rodin/BoardConfig.mk', 'device-tree/device/xiaomi/rodin/device.mk', 'device-tree/device/xiaomi/rodin/pb_rodin.mk') }}
+
+      - name: Verify and overlay recovery root (repack_only)
+        if: ${{ inputs.repack_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.recovery_root_restore.outputs.cache-hit }}" != "true" ]; then
+            echo "::error::repack_only requires an exact recovery root cache hit. Run a full build (repack_only=false) first."
+            exit 1
+          fi
+          root_dir="$PBRP_TOP/out/target/product/rodin/recovery/root"
+          test -d "$root_dir"
+          test -x "$PBRP_TOP/out/host/linux-x86/bin/mkbootfs"
+          test -x "$PBRP_TOP/out/host/linux-x86/bin/avbtool"
+          rsync -a "$GITHUB_WORKSPACE/device-tree/device/xiaomi/rodin/recovery/root/" "$root_dir/"
+          chmod 755 "$root_dir/system/bin/load-touch-modules.sh" "$root_dir/system/bin/rodin-safety-check" 2>/dev/null || true
+
+      - name: Show compiler cache statistics
+        if: ${{ always() && !inputs.repack_only }}
+        shell: bash
+        run: |
+          ccache -s || true
+
+      - name: Assemble Universal PBRP vendor_boot
+        shell: bash
+        working-directory: ${{ env.PBRP_TOP }}
+        run: |
+          set -euo pipefail
+          export TMPDIR="$GITHUB_WORKSPACE/pbrp-work"
+          install -d "$TMPDIR"
+          bash device/xiaomi/rodin/tools/make-pbrp-vendor-boot.sh \
+            --both-avb \
+            --profile universal \
+            --out-dir "out/target/product/rodin" \
+            2>&1 | tee -a "$GITHUB_WORKSPACE/pbrp-build.log"
+
+      - name: Validate images
+        shell: bash
+        working-directory: ${{ env.PBRP_TOP }}
+        run: |
+          set -euo pipefail
+          images_dir="out/target/product/rodin"
+          avbtool="out/host/linux-x86/bin/avbtool"
+          test -x "$avbtool"
+          ( cd "$images_dir" && sha256sum --check --strict RODIN-PBRP-SHA256SUMS.txt )
+          for variant in ENABLED DISABLED; do
+            img="${images_dir}/PBRP-rodin-Universal-AVB-${variant}.img"
+            test -f "$img"
+            test "$(stat -c %s "$img")" -eq 67108864
+            python3 "$GITHUB_WORKSPACE/device-tree/device/xiaomi/rodin/tools/vendor_boot_tool.py" info "$img"
+            if [ "$variant" = "ENABLED" ]; then
+              verify_dir="$(mktemp -d)"
+              cp -f "$img" "$verify_dir/vendor_boot.img"
+              "$avbtool" verify_image --image "$verify_dir/vendor_boot.img"
+              rm -rf "$verify_dir"
+            fi
+          done
+
+      - name: Download rodin_vbpatch binary
+        uses: actions/download-artifact@v4
+        with:
+          name: rodin-vbpatch-aarch64
+          path: ${{ github.workspace }}/vbpatch-bin
+
+      - name: Build KernelFlasher ZIP
+        shell: bash
+        working-directory: ${{ env.PBRP_TOP }}
+        run: |
+          set -euo pipefail
+          images_dir="out/target/product/rodin"
+          universal_img="${images_dir}/PBRP-rodin-Universal-AVB-DISABLED.img"
+          test -f "$universal_img"
+          test "$(stat -c %s "$universal_img")" -eq 67108864
+          test -f "$GITHUB_WORKSPACE/vbpatch-bin/rodin_vbpatch"
+
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          ak3_src="$work/AnyKernel3"
+          stage="$work/stage"
+          mkdir -p "$stage"
+
+          git clone --filter=blob:none --no-checkout https://github.com/osm0sis/AnyKernel3.git "$ak3_src"
+          git -C "$ak3_src" checkout --detach 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
+
+          cp -a "$ak3_src/META-INF" "$stage/"
+          cp -a "$ak3_src/tools" "$stage/"
+          cp -f "$GITHUB_WORKSPACE/device-tree/device/xiaomi/rodin/installer/anykernel.sh" "$stage/anykernel.sh"
+          chmod 755 "$stage/anykernel.sh"
+          cp -f "$GITHUB_WORKSPACE/vbpatch-bin/rodin_vbpatch" "$stage/tools/rodin_vbpatch"
+          chmod 755 "$stage/tools/rodin_vbpatch"
+          cp -f "$universal_img" "$stage/universal.img"
+
+          zip_name="PBRP-rodin-Universal-KernelFlasher.zip"
+          zip_path="${PBRP_TOP}/${images_dir}/${zip_name}"
+          rm -f "$zip_path"
+          ( cd "$stage" && zip -r9 "$zip_path" META-INF tools anykernel.sh universal.img )
+          unzip -t "$zip_path" >/dev/null
+          ( cd "$images_dir" && sha256sum "$zip_name" > "${zip_name}.sha256" )
+          cat "${images_dir}/${zip_name}.sha256" >> "${images_dir}/RODIN-PBRP-SHA256SUMS.txt"
+          ( cd "$images_dir" && sha256sum --check --strict RODIN-PBRP-SHA256SUMS.txt )
+          ls -lh "$zip_path"
+
+      - name: Publish clean 4-asset Release
+        if: ${{ inputs.publish_release }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: pbrp-rodin-build-${{ github.run_number }}-${{ github.run_attempt }}
+          RELEASE_TITLE: PBRP rodin Universal (${{ inputs.pbrp_branch || 'android-14.0' }}) - Build ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          from pathlib import Path
+
+          token = os.environ["GH_TOKEN"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["RELEASE_TAG"]
+          title = os.environ["RELEASE_TITLE"]
+          images_dir = Path(os.environ["PBRP_TOP"]) / "out/target/product/rodin"
+          api = f"https://api.github.com/repos/{repo}"
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+          body = "\n".join([
+              "## PitchBlack Recovery Project (PBRP) for `rodin`",
+              "",
+              "- **Device:** Xiaomi POCO X7 Pro / Redmi Turbo 4 (`rodin`, MT6899)",
+              "- **Source:** `PitchBlackRecoveryProject/manifest_pb` (`android-14.0`)",
+              "- **Deliverables:**",
+              "  - `PBRP-rodin-Universal-AVB-ENABLED.img`",
+              "  - `PBRP-rodin-Universal-AVB-DISABLED.img`",
+              "  - `PBRP-rodin-Universal-KernelFlasher.zip`",
+              "  - `RODIN-PBRP-SHA256SUMS.txt`",
+              "",
+              "> Always keep a backup of your stock `vendor_boot.img` before flashing.",
+          ])
+          create = urllib.request.Request(
+              f"{api}/releases",
+              data=json.dumps({
+                  "tag_name": tag,
+                  "target_commitish": os.environ["GITHUB_SHA"],
+                  "name": title,
+                  "body": body,
+                  "draft": False,
+                  "prerelease": False,
+                  "make_latest": "true",
+              }).encode("utf-8"),
+              headers={**headers, "Content-Type": "application/json"},
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(create, timeout=120) as resp:
+                  release = json.load(resp)
+          except urllib.error.HTTPError as exc:
+              err_body = exc.read().decode("utf-8", errors="replace")
+              raise SystemExit(f"release create failed: HTTP {exc.code}: {err_body}")
+          upload_url = release["upload_url"].split("{", 1)[0]
+
+          files = [
+              images_dir / "PBRP-rodin-Universal-AVB-ENABLED.img",
+              images_dir / "PBRP-rodin-Universal-AVB-DISABLED.img",
+              images_dir / "PBRP-rodin-Universal-KernelFlasher.zip",
+              images_dir / "RODIN-PBRP-SHA256SUMS.txt",
+          ]
+          for path in files:
+              if not path.is_file():
+                  raise SystemExit(f"missing release asset: {path}")
+              data = path.read_bytes()
+              req = urllib.request.Request(
+                  f"{upload_url}?name={urllib.parse.quote(path.name)}",
+                  data=data,
+                  headers={
+                      **headers,
+                      "Content-Type": "application/octet-stream",
+                      "Content-Length": str(len(data)),
+                  },
+                  method="POST",
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=600) as resp:
+                      if resp.status not in (200, 201):
+                          raise SystemExit(f"upload failed for {path.name}: HTTP {resp.status}")
+              except urllib.error.HTTPError as exc:
+                  err_body = exc.read().decode("utf-8", errors="replace")
+                  raise SystemExit(f"upload failed for {path.name}: HTTP {exc.code}: {err_body}")
+              print(f"published {path.name} ({len(data)} bytes)")
+          print(release["html_url"])
+          PY
+
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pbrp-rodin-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            pbrp-build.log
+            PBRP/out/logs
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Save compiler cache
+        if: ${{ !cancelled() && !inputs.repack_only && steps.ccache_restore.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: pbrp-rodin-ccache-${{ runner.os }}-${{ inputs.pbrp_branch || 'android-14.0' }}-${{ hashFiles('device-tree/device/xiaomi/rodin/**', 'device-tree/.github/workflows/pbrp-build.yml') }}
