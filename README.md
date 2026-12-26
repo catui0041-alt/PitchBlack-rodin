@@ -36,7 +36,7 @@ Builds produce:
 
 - `PBRP-rodin-Universal-AVB-ENABLED.img` — universal `vendor_boot` image with unsigned AVB hash footer.
 - `PBRP-rodin-Universal-AVB-DISABLED.img` — universal `vendor_boot` image with AVB fstab flags stripped.
-- `PBRP-rodin-Universal-KernelFlasher.zip` — on-device repack ZIP that backs up your stock `vendor_boot`, preserves your current ROM/kernel platform modules, DTB, bootconfig, and cmdline, and saves a custom image to `/sdcard/Download/PBRP-rodin-repacked_<slot>.img` for Fastboot flashing.
+- `rodin-repack.sh` + `rodin_vbpatch` — standalone Termux / MT Manager repacker that preserves your current ROM/kernel platform modules, DTB, bootconfig, and cmdline, and outputs `/sdcard/Download/PBRP-rodin-repacked_<slot>.img` for Fastboot flashing.
 - `RODIN-PBRP-SHA256SUMS.txt` — release SHA-256 checksums.
 
 Prebuilt baseline checksums are listed in [`SHA256S.txt`](SHA256S.txt).
@@ -55,19 +55,22 @@ fastboot flash vendor_boot PBRP-rodin-Universal-AVB-DISABLED.img
 fastboot reboot recovery
 ```
 
-### Method 2 — Custom Repack via [Kernel Flasher (Root)](https://github.com/fatalcoder524/KernelFlasher/releases) + Fastboot
+### Method 2 — Custom Repack via `rodin-repack.sh` (Termux / MT Manager) + Fastboot
 
 > **Why Fastboot is still required:** On `rodin` (MT6899), the bootloader enables UFS hardware write protection on `vendor_boot` (`Sense Key 0x7 / ASC 0x27`) while Android is booted, so no root app can overwrite `vendor_boot` directly from inside booted Android.
 
-1. Flash `PBRP-rodin-Universal-KernelFlasher.zip` in Kernel Flasher. It automatically backs up your stock `vendor_boot`, repacks PitchBlack Recovery with your exact ROM/kernel modules, DTB, and bootconfig, and saves the custom image to:
+1. Place `rodin-repack.sh`, `rodin_vbpatch`, and `PBRP-rodin-Universal-AVB-DISABLED.img` in `/sdcard/Download/`.
 
-   ```text
-   /sdcard/Download/PBRP-rodin-repacked_a.img
+2. Run in **Termux** or **MT Manager**:
+
+   ```bash
+   sh /sdcard/Download/rodin-repack.sh
    ```
 
-   *(or `PBRP-rodin-repacked_b.img` on Slot B)*
+   - Option `1`: dump your active `vendor_boot` (root) and save a backup automatically.
+   - Option `2`: select any `vendor_boot.img` file (**no root needed**).
 
-2. Flash the generated image via **Fastboot** (from PC, or from another Android phone using **Bugjaeger + OTG**):
+3. Flash the generated image (`/sdcard/Download/PBRP-rodin-repacked_a.img`, or `_b.img` on Slot B) via **Fastboot** (PC, or another phone with **Bugjaeger + OTG**):
 
    ```bash
    fastboot flash vendor_boot PBRP-rodin-repacked_a.img
