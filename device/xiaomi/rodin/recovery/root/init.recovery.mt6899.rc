@@ -42,21 +42,6 @@ on early-init
     symlink /system/etc/rodin-touch/gameturbotool-control.json /vendor/odm/etc/touch/gameturbotool-control.json
     symlink /system/etc/rodin-touch/gameturbotool.json /vendor/odm/etc/touch/gameturbotool.json
 
-# Override fox_16.0's init.recovery.logd.rc to also create the /dev/socket/logd
-# control socket needed by Android 16 logd CommandListener after DropPrivs().
-service logd /system/bin/logd
-    override
-    class core
-    socket logd stream 0666 root root
-    socket logdr seqpacket 0666 root root
-    socket logdw dgram+passcred 0222 root root
-    file /proc/kmsg r
-    file /dev/kmsg w
-    user root
-    group root
-    capabilities SYSLOG AUDIT_CONTROL SETGID SETUID
-    seclabel u:r:logd:s0
-
 # MediaTek AIDL BootControl HAL preserved from the stock platform ramdisk
 # together with libmtk_bsg.so and vendor/etc/vintf/manifest/android.hardware.boot-service.mtk.xml.
 # Must be running before recovery mounts /data: vold's MetadataCrypt -> Checkpoint
@@ -67,7 +52,7 @@ service rodin_boot_hal /system/bin/hw/android.hardware.boot-service.mtk_recovery
     class early_hal
     user root
     group root system
-    setenv LD_LIBRARY_PATH /system/lib64:/vendor/lib64
+    setenv LD_LIBRARY_PATH /system/lib64/rodin-compat:/system/lib64:/vendor/lib64
     seclabel u:r:recovery:s0
     interface aidl android.hardware.boot.IBootControl/default
 

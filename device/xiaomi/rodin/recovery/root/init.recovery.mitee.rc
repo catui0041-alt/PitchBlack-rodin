@@ -13,7 +13,7 @@ service rodin_tee_supplicant /vendor/bin/tee-supplicant
     user system
     group system secure_element nfc
     capabilities SYS_RAWIO
-    setenv LD_LIBRARY_PATH /vendor/lib64:/system/lib64
+    setenv LD_LIBRARY_PATH /system/lib64/rodin-compat:/vendor/lib64:/system/lib64
     seclabel u:r:recovery:s0
 
 service rodin_keymint_mitee /vendor/bin/hw/android.hardware.security.keymint@3.0-service.mitee
@@ -21,7 +21,7 @@ service rodin_keymint_mitee /vendor/bin/hw/android.hardware.security.keymint@3.0
     class early_hal
     user system
     group system drmrpc
-    setenv LD_LIBRARY_PATH /vendor/lib64:/system/lib64
+    setenv LD_LIBRARY_PATH /system/lib64/rodin-compat:/vendor/lib64:/system/lib64
     seclabel u:r:recovery:s0
 
 service rodin_gatekeeper_mitee /vendor/bin/hw/android.hardware.gatekeeper-service.mitee
@@ -29,7 +29,7 @@ service rodin_gatekeeper_mitee /vendor/bin/hw/android.hardware.gatekeeper-servic
     class hal
     user system
     group system
-    setenv LD_LIBRARY_PATH /vendor/lib64:/system/lib64
+    setenv LD_LIBRARY_PATH /system/lib64/rodin-compat:/vendor/lib64:/system/lib64
     seclabel u:r:recovery:s0
 
 service rodin_secure_element /vendor/bin/hw/vendor.xiaomi.hardware.secure_element-service
@@ -37,7 +37,7 @@ service rodin_secure_element /vendor/bin/hw/vendor.xiaomi.hardware.secure_elemen
     class hal
     user system
     group system secure_element nfc
-    setenv LD_LIBRARY_PATH /vendor/lib64:/system/lib64
+    setenv LD_LIBRARY_PATH /system/lib64/rodin-compat:/vendor/lib64:/system/lib64
     seclabel u:r:recovery:s0
 
 service rodin_weaver_nxp /vendor/bin/hw/android.hardware.weaver-service.nxp
@@ -46,7 +46,7 @@ service rodin_weaver_nxp /vendor/bin/hw/android.hardware.weaver-service.nxp
     user 2902
     group system drmrpc
     capabilities WAKE_ALARM
-    setenv LD_LIBRARY_PATH /vendor/lib64:/system/lib64
+    setenv LD_LIBRARY_PATH /system/lib64/rodin-compat:/vendor/lib64:/system/lib64
     seclabel u:r:recovery:s0
 
 on fs

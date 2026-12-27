@@ -183,6 +183,7 @@ if [[ -n "${RODIN_COMPAT_LIB_DIR:-}" && -d "${RODIN_COMPAT_LIB_DIR}" ]]; then
         compat_rpath="/system/lib64/rodin-compat:/system/lib64/rodin-touch:/vendor/lib64:/system/lib64:/system/lib64/bootstrap"
         for target in \
             "system/bin/hw/android.hardware.boot-service.mtk_recovery" \
+            "vendor/bin/tee-supplicant" \
             "vendor/bin/hw/android.hardware.security.keymint@3.0-service.mitee" \
             "vendor/bin/hw/android.hardware.gatekeeper-service.mitee" \
             "vendor/bin/hw/android.hardware.weaver-service.nxp" \
@@ -192,12 +193,12 @@ if [[ -n "${RODIN_COMPAT_LIB_DIR:-}" && -d "${RODIN_COMPAT_LIB_DIR}" ]]; then
             "system/lib64/libjc_keymint_transport.nxp.so"
         do
             if [[ -f "${ROOT}/${target}" && ! -L "${ROOT}/${target}" ]]; then
-                patchelf --set-rpath "${compat_rpath}" "${ROOT}/${target}"
+                patchelf --force-rpath --set-rpath "${compat_rpath}" "${ROOT}/${target}"
             fi
         done
         for so in "${ROOT}/vendor/lib64"/*.so "${ROOT}/system/lib64/rodin-touch"/*.so; do
             if [[ -f "${so}" && ! -L "${so}" ]]; then
-                patchelf --set-rpath "${compat_rpath}" "${so}" 2>/dev/null || true
+                patchelf --force-rpath --set-rpath "${compat_rpath}" "${so}" 2>/dev/null || true
             fi
         done
     else
@@ -248,9 +249,9 @@ if [[ -d "${ROOT}/lib/modules" && "${modules}" -gt 0 ]]; then
 fi
 
 echo "== packing the PBRP recovery fragment"
-"${MKBOOTFS}" "${ROOT}" | lz4 -l -12 --favor-decSpeed > "${WORK}/recovery.lz4"
-RECOVERY_SIZE="$(stat -c %s "${WORK}/recovery.lz4")"
-printf '   recovery fragment: %s bytes (LZ4 legacy)\n' "${RECOVERY_SIZE}"
+"${MKBOOTFS}" "${ROOT}" | zstd -19 -T1 -q -o "${WORK}/recovery.zst"
+RECOVERY_SIZE="$(stat -c %s "${WORK}/recovery.zst")"
+printf '   recovery fragment: %s bytes (zstd -19)\n' "${RECOVERY_SIZE}"
 
 : > "${WORK}/outputs.tsv"
 PUBLISHED=()
@@ -296,7 +297,7 @@ emit_variant() {
         "the recovery fragment is ${RECOVERY_SIZE} bytes but only ${budget} fit in vendor_boot for ${PID}"
 
     echo "== ${PID}: repacking vendor_boot (AVB-${label})"
-    local args=(--platform "${plat_blob}" --recovery "${WORK}/recovery.lz4" \
+    local args=(--platform "${plat_blob}" --recovery "${WORK}/recovery.zst" \
                 --dtb "${P_DTB}" --size "${PARTITION_SIZE}" --strip-vbmeta)
     if [[ "${sign_flag}" == "1" ]]; then args+=(--no-pad); fi
     if [[ "${P_BOOTCONFIG_BYTES}" -gt 0 ]]; then

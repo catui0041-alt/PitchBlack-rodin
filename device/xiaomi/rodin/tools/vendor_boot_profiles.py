@@ -389,7 +389,7 @@ def prepare_profile(profile_id: str, work_dir: Path | str,
             for ms_id in profile.get("module_sources", [])
         }
         missing_module_sources = sorted(
-            {"oss16", "oss17", "lineage24"} - set(module_source_bytes)
+            {"oss16", "oss17", "lineage24", "infi66165", "redpanda618"} - set(module_source_bytes)
         )
         if missing_module_sources:
             raise ProfileError(
@@ -403,6 +403,8 @@ def prepare_profile(profile_id: str, work_dir: Path | str,
                 oss17_cpio=module_source_bytes["oss17"],
                 lineage24_cpio=module_source_bytes["lineage24"],
                 halcyon_cpio=halcyon_cpio,
+                infi66165_cpio=module_source_bytes["infi66165"],
+                redpanda618_cpio=module_source_bytes["redpanda618"],
             )
         except ValueError as exc:
             raise ProfileError(f"{profile_id}: universal platform build failed: {exc}") from exc
@@ -720,9 +722,12 @@ def verify_image(profile_id: str, image_path: Path | str, variant: str,
                 f"platform fragment content does not match the {variant} payload for {profile_id}"
             )
         rec = out.ramdisks[1]["data"]
-        if rec[:4] != b"\x02\x21\x4c\x18":
-            raise ProfileError("recovery fragment is not LZ4 legacy")
-        rec_cpio = _run(["lz4", "-d", "-c", "-"], input_bytes=rec)
+        if rec[:4] == b"\x28\xb5\x2f\xfd":
+            rec_cpio = _run(["zstd", "-d", "-q", "-c", "-"], input_bytes=rec)
+        elif rec[:4] == b"\x02\x21\x4c\x18":
+            rec_cpio = _run(["lz4", "-d", "-c", "-"], input_bytes=rec)
+        else:
+            raise ProfileError("recovery fragment is neither zstd nor LZ4 legacy")
         if not rec_cpio.startswith(b"070701") and not rec_cpio.startswith(b"070702"):
             raise ProfileError("recovery fragment is not a newc CPIO archive")
 
