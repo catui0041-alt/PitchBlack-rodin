@@ -68,7 +68,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            file gcc gcc-aarch64-linux-gnu libc6-dev-arm64-cross zstd
+            file gcc gcc-aarch64-linux-gnu libc6-dev-arm64-cross lz4 zstd
 
       - name: Test and cross-compile rodin_vbpatch
         shell: bash
@@ -95,8 +95,59 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  build:
+  apk:
     needs: vbpatch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the device tree
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Build Rodin-Repacker-PBRP.apk (pure Kotlin patcher)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          ks="$GITHUB_WORKSPACE/rodin-pbrp-release.jks"
+          keytool -genkeypair -v \
+            -keystore "$ks" \
+            -alias rodin \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass rodin1234 -keypass rodin1234 \
+            -dname "CN=Rodin Repacker PBRP, O=rodin, C=PS"
+          export KEYSTORE_PATH="$ks"
+          export KEYSTORE_PASS="rodin1234"
+          export KEY_ALIAS="rodin"
+          export KEY_PASS="rodin1234"
+          gradle -p app/rodin-repacker assembleRelease --no-daemon
+          apk_src="app/rodin-repacker/app/build/outputs/apk/release/app-release.apk"
+          test -s "$apk_src"
+          cp -f "$apk_src" out/Rodin-Repacker-PBRP.apk
+          ls -lh out/Rodin-Repacker-PBRP.apk
+
+      - name: Upload Rodin-Repacker-PBRP.apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rodin-repacker-pbrp-apk
+          path: out/Rodin-Repacker-PBRP.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    needs: [vbpatch, apk]
     runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
     timeout-minutes: 360
     steps:
@@ -441,43 +492,13 @@ jobs:
             fi
           done
 
-      - name: Download rodin_vbpatch binary
+      - name: Download Rodin-Repacker-PBRP.apk
         uses: actions/download-artifact@v4
         with:
-          name: rodin-vbpatch-aarch64
-          path: ${{ github.workspace }}/vbpatch-bin
+          name: rodin-repacker-pbrp-apk
+          path: ${{ github.workspace }}/apk-bin
 
-      - name: Build slim OTG Repack ZIP (no vendor_boot.img)
-        shell: bash
-        working-directory: ${{ env.PBRP_TOP }}
-        run: |
-          set -euo pipefail
-          images_dir="out/target/product/rodin"
-          universal_img="${images_dir}/PBRP-rodin-Universal-AVB-DISABLED.img"
-          vbpatch_bin="$GITHUB_WORKSPACE/vbpatch-bin/rodin_vbpatch"
-          test -f "$universal_img"
-          test "$(stat -c %s "$universal_img")" -eq 67108864
-          test -f "$vbpatch_bin"
-
-          work="$(mktemp -d)"
-          trap 'rm -rf "$work"' EXIT
-          rec_blob="$work/recovery.zst"
-          python3 "$GITHUB_WORKSPACE/device-tree/device/xiaomi/rodin/tools/vendor_boot_tool.py" \
-            extract-ramdisk --type 2 --out "$rec_blob" "$universal_img"
-
-          zip_name="PBRP-rodin-Universal-OTG-Repack.zip"
-          zip_path="${PBRP_TOP}/${images_dir}/${zip_name}"
-          bash "$GITHUB_WORKSPACE/device-tree/device/xiaomi/rodin/tools/make-otg-repack-zip.sh" \
-            "$rec_blob" "$vbpatch_bin" "$zip_path"
-          cp -f "$GITHUB_WORKSPACE/device-tree/device/xiaomi/rodin/tools/rodin-repack.sh" "${images_dir}/rodin-repack.sh"
-          cp -f "$vbpatch_bin" "${images_dir}/rodin_vbpatch"
-          ( cd "$images_dir" && sha256sum "$zip_name" > "${zip_name}.sha256" )
-          ( cd "$images_dir" && sha256sum "rodin-repack.sh" "rodin_vbpatch" >> RODIN-PBRP-SHA256SUMS.txt )
-          cat "${images_dir}/${zip_name}.sha256" >> "${images_dir}/RODIN-PBRP-SHA256SUMS.txt"
-          ( cd "$images_dir" && sha256sum --check --strict RODIN-PBRP-SHA256SUMS.txt )
-          ls -lh "$zip_path"
-
-      - name: Publish clean 6-asset Release
+      - name: Publish clean 4-asset Release
         if: ${{ inputs.publish_release }}
         shell: bash
         env:
@@ -486,12 +507,11 @@ jobs:
           RELEASE_TITLE: PBRP rodin Universal (${{ inputs.pbrp_branch || 'android-14.0' }}) - Build ${{ github.run_number }}
         run: |
           set -euo pipefail
+          images_dir="$PBRP_TOP/out/target/product/rodin"
+          cp -f "$GITHUB_WORKSPACE/apk-bin/Rodin-Repacker-PBRP.apk" "$images_dir/Rodin-Repacker-PBRP.apk"
+          ( cd "$images_dir" && sha256sum Rodin-Repacker-PBRP.apk >> RODIN-PBRP-SHA256SUMS.txt )
           python3 - <<'PY'
-          import json
-          import os
-          import urllib.error
-          import urllib.parse
-          import urllib.request
+          import json, os, urllib.error, urllib.parse, urllib.request
           from pathlib import Path
 
           token = os.environ["GH_TOKEN"]
@@ -514,15 +534,18 @@ jobs:
               "  - HyperOS 3 / 4 (Global & CN — Android 15 / 6.6.89 & OS4 baseline)",
               "  - AOSP 16 / 17 & OSS 16 / 17, LineageOS 24, Halcyon",
               "  - Infinity X (`6.6.165`) & RedPanda (`6.18.68`)",
-              "- **Key Fixes:** `rodin-compat` `LD_LIBRARY_PATH` + `DT_RPATH` fix (prevents POCO logo hang), removed Android-16 `logd` override, switched recovery ramdisk to `zstd -19`",
-              "- **Release Files (6 clean assets):**",
+              "- **Key Fixes:** `TW_NO_SCREEN_BLANK := true` (fixes dead touch after screen timeout), `rodin-compat` `LD_LIBRARY_PATH` + `DT_RPATH` fix, removed A16 `logd` override, `zstd -19`, pure-Kotlin `Rodin-Repacker-PBRP.apk v1.2.0`",
+              "- **Release Files (4 clean assets):**",
               "  - `PBRP-rodin-Universal-AVB-DISABLED.img`",
               "  - `PBRP-rodin-Universal-AVB-ENABLED.img`",
-              "  - `PBRP-rodin-Universal-OTG-Repack.zip` (slim ~27 MiB, no bundled `vendor_boot.img`)",
-              "  - `rodin-repack.sh` + `rodin_vbpatch` (with pre-flight inspection, `CONFIG_RD_ZSTD` check, HyperOS auto-sanitize, silent CPIO audit & `HIGH`/`MEDIUM`/`LOW` readiness verdict)",
+              "  - `Rodin-Repacker-PBRP.apk` (8 languages, English default, no root / root dump)",
               "  - `RODIN-PBRP-SHA256SUMS.txt`",
               "",
-              "> Always keep a backup of your stock `vendor_boot.img` before flashing. On `rodin`, `vendor_boot` is write-protected in booted Android (`UFS Sense Key 0x7 / ASC 0x27`), so flash custom `.img` via Fastboot.",
+              "```bash",
+              "fastboot flash vendor_boot PBRP-rodin-repacked.img",
+              "fastboot reboot recovery",
+              "```",
+              "> Also available: **Actions → Repack Custom vendor_boot → Run workflow**.",
           ])
           create = urllib.request.Request(
               f"{api}/releases",
@@ -542,16 +565,12 @@ jobs:
               with urllib.request.urlopen(create, timeout=120) as resp:
                   release = json.load(resp)
           except urllib.error.HTTPError as exc:
-              err_body = exc.read().decode("utf-8", errors="replace")
-              raise SystemExit(f"release create failed: HTTP {exc.code}: {err_body}")
+              raise SystemExit(f"release create failed: HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')}")
           upload_url = release["upload_url"].split("{", 1)[0]
-
           files = [
               images_dir / "PBRP-rodin-Universal-AVB-DISABLED.img",
               images_dir / "PBRP-rodin-Universal-AVB-ENABLED.img",
-              images_dir / "PBRP-rodin-Universal-OTG-Repack.zip",
-              images_dir / "rodin-repack.sh",
-              images_dir / "rodin_vbpatch",
+              images_dir / "Rodin-Repacker-PBRP.apk",
               images_dir / "RODIN-PBRP-SHA256SUMS.txt",
           ]
           for path in files:
@@ -561,20 +580,12 @@ jobs:
               req = urllib.request.Request(
                   f"{upload_url}?name={urllib.parse.quote(path.name)}",
                   data=data,
-                  headers={
-                      **headers,
-                      "Content-Type": "application/octet-stream",
-                      "Content-Length": str(len(data)),
-                  },
+                  headers={**headers, "Content-Type": "application/octet-stream", "Content-Length": str(len(data))},
                   method="POST",
               )
-              try:
-                  with urllib.request.urlopen(req, timeout=600) as resp:
-                      if resp.status not in (200, 201):
-                          raise SystemExit(f"upload failed for {path.name}: HTTP {resp.status}")
-              except urllib.error.HTTPError as exc:
-                  err_body = exc.read().decode("utf-8", errors="replace")
-                  raise SystemExit(f"upload failed for {path.name}: HTTP {exc.code}: {err_body}")
+              with urllib.request.urlopen(req, timeout=600) as resp:
+                  if resp.status not in (200, 201):
+                      raise SystemExit(f"upload failed for {path.name}: HTTP {resp.status}")
               print(f"published {path.name} ({len(data)} bytes)")
           print(release["html_url"])
           PY
