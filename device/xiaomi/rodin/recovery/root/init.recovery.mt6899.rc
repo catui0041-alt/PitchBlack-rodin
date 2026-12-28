@@ -42,6 +42,22 @@ on early-init
     symlink /system/etc/rodin-touch/gameturbotool-control.json /vendor/odm/etc/touch/gameturbotool-control.json
     symlink /system/etc/rodin-touch/gameturbotool.json /vendor/odm/etc/touch/gameturbotool.json
 
+# Override PBRP's init.recovery.logd.rc to also create the /dev/socket/logd
+# control socket required by logd's CommandListener so logd does not SIGABRT
+# every 5s (leaving logcat.txt empty).
+service logd /system/bin/logd
+    override
+    class core
+    socket logd stream 0666 root root
+    socket logdr seqpacket 0666 root root
+    socket logdw dgram+passcred 0222 root root
+    file /proc/kmsg r
+    file /dev/kmsg w
+    user root
+    group root
+    capabilities SYSLOG AUDIT_CONTROL SETGID SETUID
+    seclabel u:r:logd:s0
+
 # MediaTek AIDL BootControl HAL preserved from the stock platform ramdisk
 # together with libmtk_bsg.so and vendor/etc/vintf/manifest/android.hardware.boot-service.mtk.xml.
 # Must be running before recovery mounts /data: vold's MetadataCrypt -> Checkpoint
