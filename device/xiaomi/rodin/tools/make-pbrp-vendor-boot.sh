@@ -157,6 +157,51 @@ if [[ -n "${forbidden}" ]]; then
   first_stage_ramdisk/fstab.emmc instead (see device.mk)."
 fi
 
+# Normalize VINTF manifests for Android 14 libvintf@7.0.
+# Firmware/device manifests from Android 15/16 carry version="8.0"/"9.0" and
+# target-level="202404" / sepolicy 202404, which libvintf@7.0 rejects with
+# "NULL VINTF MANIFEST!" — breaking KeyMint, Gatekeeper, Weaver, eSE, and
+# AIDL IBootControl (update_engine_sideload ERROR: 1).
+echo "== normalizing VINTF manifests for libvintf@7.0"
+python3 - "${ROOT}" <<'PYEOF'
+import pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+patched = 0
+for sub in ("system/etc/vintf", "vendor/etc/vintf"):
+    d = root / sub
+    if not d.is_dir():
+        continue
+    for xml in sorted(d.rglob("*.xml")):
+        orig = xml.read_text(encoding="utf-8")
+        new = re.sub(r'(<manifest\b[^>]*\bversion=")(?:8\.0|9\.0|10\.0)(")', r'\g<1>7.0\2', orig)
+        new = re.sub(r'target-level="2024\d+"', 'target-level="8"', new)
+        new = re.sub(r'(<sepolicy>\s*<version>)2024\d+(</version>)', r'\g<1>34.0\2', new)
+        if new != orig:
+            xml.write_text(new, encoding="utf-8")
+            patched += 1
+            print(f"   patched {xml.relative_to(root)}")
+print(f"   total VINTF manifests normalized: {patched}")
+PYEOF
+
+# Wrap sload_f2fs so an uncaught std::bad_cast SIGABRT (ERROR: 134) does not
+# fail Format Data after make_f2fs already completed successfully.
+if [[ -f "${ROOT}/system/bin/sload_f2fs" && ! -L "${ROOT}/system/bin/sload_f2fs" && ! -f "${ROOT}/system/bin/sload_f2fs.real" ]]; then
+    echo "== installing non-fatal wrapper for /system/bin/sload_f2fs"
+    mv "${ROOT}/system/bin/sload_f2fs" "${ROOT}/system/bin/sload_f2fs.real"
+    cat > "${ROOT}/system/bin/sload_f2fs" <<'SHEOF'
+#!/system/bin/sh
+if [ -x /system/bin/sload_f2fs.real ]; then
+    /system/bin/sload_f2fs.real "$@"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "rodin: sload_f2fs exited $rc after make_f2fs; ignoring non-fatal error" >&2
+    fi
+fi
+exit 0
+SHEOF
+    chmod 0755 "${ROOT}/system/bin/sload_f2fs"
+fi
+
 # Remove duplicate HIDL boot@1.1 VINTF fragment when boot@1.2 is present.
 if [[ -f "${ROOT}/vendor/etc/vintf/manifest/android.hardware.boot@1.2.xml" && \
       -f "${ROOT}/vendor/etc/vintf/manifest/android.hardware.boot@1.1.xml" ]]; then

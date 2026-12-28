@@ -4,7 +4,7 @@
     so that framework HAL fragments under /system/etc/vintf/manifest/ (including
     android.system.keystore2-service.xml) are loaded at recovery boot.
 -->
-<manifest version="9.0" type="framework">
+<manifest version="7.0" type="framework">
     <hal format="hidl">
         <name>android.hidl.manager</name>
         <transport>hwbinder</transport>
