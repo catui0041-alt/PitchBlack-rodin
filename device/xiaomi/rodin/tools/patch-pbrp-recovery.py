@@ -844,6 +844,44 @@ def patch_vold_decrypt_fixes(source_root: Path) -> None:
     dec.write_text(text, encoding="utf-8")
 
 
+def patch_libhardware_legacy_suspend(source_root: Path) -> None:
+    """Make ISystemSuspend lookup non-blocking so Weaver/OMAPI never hangs in recovery."""
+    power_cpp = source_root / "hardware/libhardware_legacy/power.cpp"
+    require(power_cpp.is_file(), f"missing {power_cpp}")
+    text = power_cpp.read_text(encoding="utf-8")
+    marker = "// rodin: non-blocking SystemSuspend lookup in recovery"
+    if marker not in text:
+        if "AServiceManager_waitForService(" in text:
+            text = replace_once(
+                text,
+                "AServiceManager_waitForService(",
+                "AServiceManager_checkService(",
+                "power.cpp AServiceManager_waitForService -> checkService",
+            )
+        elif "android::waitForService<" in text:
+            text = replace_once(
+                text,
+                "android::waitForService<",
+                "android::checkService<",
+                "power.cpp android::waitForService -> checkService",
+            )
+        elif "defaultServiceManager()->waitForService(" in text:
+            text = replace_once(
+                text,
+                "defaultServiceManager()->waitForService(",
+                "defaultServiceManager()->checkService(",
+                "power.cpp defaultServiceManager()->waitForService -> checkService",
+            )
+        else:
+            raise PatchError(
+                "hardware/libhardware_legacy/power.cpp does not contain a recognized waitForService call"
+            )
+        text = f"{marker}\n{text}"
+        power_cpp.write_text(text, encoding="utf-8")
+    require(marker in text, "power.cpp missing SystemSuspend non-blocking marker")
+    require("waitForService" not in text, "power.cpp still contains waitForService")
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("usage: patch-pbrp-recovery.py <PBRP source root>", file=sys.stderr)
@@ -859,6 +897,8 @@ def main() -> int:
     print("  ok  bootable/recovery/etc/init.rc")
     patch_logd_nonfatal_sched(root)
     print("  ok  system/logging/logd/main.cpp")
+    patch_libhardware_legacy_suspend(root)
+    print("  ok  hardware/libhardware_legacy/power.cpp (non-blocking SystemSuspend)")
     patch_weaver_timeout(root)
     print("  ok  system/vold/Weaver1.{h,cpp} + Android.{bp,mk} (AIDL Weaver V2)")
     patch_vold_decrypt_fixes(root)

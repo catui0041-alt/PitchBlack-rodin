@@ -57,6 +57,32 @@ static void DropPrivs(bool klogd, bool auditd) {
 }
 """
 
+POWER_NDK_FIXTURE = """\
+static const std::shared_ptr<ISystemSuspend> getSystemSuspendServiceOnce() {
+    static std::shared_ptr<ISystemSuspend> suspendService =
+        []() -> std::shared_ptr<ISystemSuspend> {
+        std::string suspendServiceName =
+            ISystemSuspend::descriptor + std::string("/default");
+        return ISystemSuspend::fromBinder(ndk::SpAIBinder(
+            AServiceManager_waitForService(suspendServiceName.c_str())));
+    }();
+    return suspendService;
+}
+"""
+
+POWER_CPP_SM_FIXTURE = """\
+sp<ISystemSuspend> getSystemSuspendServiceOnce() {
+    return interface_cast<ISystemSuspend>(
+        defaultServiceManager()->waitForService(String16("android.system.suspend.ISystemSuspend/default")));
+}
+"""
+
+POWER_CPP_HELPER_FIXTURE = """\
+sp<ISystemSuspend> getSystemSuspendServiceOnce() {
+    return android::waitForService<ISystemSuspend>(String16("android.system.suspend.ISystemSuspend/default"));
+}
+"""
+
 VOLD_BP_FIXTURE = """\
     shared_libs: [
         "android.hardware.security.keymint-V3-ndk",
@@ -244,6 +270,7 @@ class TestPatchPbrpRecovery(unittest.TestCase):
             "bootable/recovery/Android.mk": RECOVERY_MK_FIXTURE,
             "bootable/recovery/libtar/Android.mk": RECOVERY_MK_FIXTURE,
             "system/logging/logd/main.cpp": LOGD_FIXTURE,
+            "hardware/libhardware_legacy/power.cpp": POWER_NDK_FIXTURE,
             "system/vold/Android.bp": VOLD_BP_FIXTURE,
             "system/vold/Weaver1.h": WEAVER_H_FIXTURE,
             "system/vold/Weaver1.cpp": WEAVER_FIXTURE,
@@ -264,6 +291,7 @@ class TestPatchPbrpRecovery(unittest.TestCase):
         PATCHER.patch_soong_gomemlimit(root)
         PATCHER.patch_usb_mtp_adb_fallback(root)
         PATCHER.patch_logd_nonfatal_sched(root)
+        PATCHER.patch_libhardware_legacy_suspend(root)
         PATCHER.patch_weaver_timeout(root)
         PATCHER.patch_vold_decrypt_fixes(root)
 
@@ -280,6 +308,11 @@ class TestPatchPbrpRecovery(unittest.TestCase):
             logd = (root / "system/logging/logd/main.cpp").read_text(encoding="utf-8")
             self.assertIn('PLOG(WARNING) << "failed to set background scheduling policy";', logd)
             self.assertNotIn("PLOG(FATAL)", logd)
+
+            power = (root / "hardware/libhardware_legacy/power.cpp").read_text(encoding="utf-8")
+            self.assertIn("// rodin: non-blocking SystemSuspend lookup in recovery", power)
+            self.assertIn("AServiceManager_checkService(suspendServiceName.c_str())", power)
+            self.assertNotIn("waitForService", power)
 
             weaver = (root / "system/vold/Weaver1.cpp").read_text(encoding="utf-8")
             self.assertIn("#include <stdio.h>", weaver)
@@ -315,6 +348,7 @@ class TestPatchPbrpRecovery(unittest.TestCase):
                 "bootable/recovery/Android.mk",
                 "bootable/recovery/libtar/Android.mk",
                 "system/logging/logd/main.cpp",
+                "hardware/libhardware_legacy/power.cpp",
                 "system/vold/Android.bp",
                 "system/vold/Weaver1.h",
                 "system/vold/Weaver1.cpp",
@@ -328,6 +362,34 @@ class TestPatchPbrpRecovery(unittest.TestCase):
             self._run_all(root)
             for rel, expected in snapshot.items():
                 self.assertEqual((root / rel).read_text(encoding="utf-8"), expected, rel)
+
+    def test_power_cpp_variants_and_idempotency(self) -> None:
+        for label, fixture, expected in (
+            (
+                "defaultServiceManager",
+                POWER_CPP_SM_FIXTURE,
+                "defaultServiceManager()->checkService(",
+            ),
+            (
+                "android::waitForService",
+                POWER_CPP_HELPER_FIXTURE,
+                "android::checkService<ISystemSuspend>(",
+            ),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                power_cpp = root / "hardware/libhardware_legacy/power.cpp"
+                power_cpp.parent.mkdir(parents=True, exist_ok=True)
+                power_cpp.write_text(fixture, encoding="utf-8")
+
+                PATCHER.patch_libhardware_legacy_suspend(root)
+                first = power_cpp.read_text(encoding="utf-8")
+                self.assertIn("// rodin: non-blocking SystemSuspend lookup in recovery", first)
+                self.assertIn(expected, first)
+                self.assertNotIn("waitForService", first)
+
+                PATCHER.patch_libhardware_legacy_suspend(root)
+                self.assertEqual(power_cpp.read_text(encoding="utf-8"), first)
 
     def test_missing_anchor_raises(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
