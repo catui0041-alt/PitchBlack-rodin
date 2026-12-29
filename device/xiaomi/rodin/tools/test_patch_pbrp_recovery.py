@@ -83,6 +83,105 @@ sp<ISystemSuspend> getSystemSuspendServiceOnce() {
 }
 """
 
+PARTITIONS_HPP_FIXTURE = """\
+class TWPartitionManager {
+public:
+\tbool Unmap_Super_Devices();
+};
+"""
+
+PARTITIONMANAGER_CPP_FIXTURE = """\
+bool TWPartitionManager::Unmap_Super_Devices() {
+\treturn true;
+}
+"""
+
+TWINSTALL_CPP_FIXTURE = """\
+#include <unistd.h>
+static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype) {
+\t\tret_val = abupdate_binary_command(path, 0, pipe_fd[1], &args);
+\tpid_t pid = fork();
+\tif (pid == 0) {
+\t\tclose(pipe_fd[0]);
+\t\texecve(chr_args[0], const_cast<char**>(chr_args), environ);
+\t\t_exit(-1);
+\t}
+\tint waitrc = TWFunc::Wait_For_Child(pid, &status, "Updater");
+\treturn INSTALL_SUCCESS;
+}
+int TWinstall_zip(const char* path, int* wipe_cache, bool check_for_digest) {
+\tauto package = Package::CreateMemoryPackage(path);
+\t\tif (FindEntry(Zip, ab_binary_name, &ab_binary_entry) == 0) {
+\t\t\t// We need this so backuptool can do its magic
+\t\t\tbool system_mount_state = PartitionManager.Is_Mounted_By_Path(PartitionManager.Get_Android_Root_Path());
+\t\t\tbool vendor_mount_state = PartitionManager.Is_Mounted_By_Path("/vendor");
+\t\t\tPartitionManager.Mount_By_Path(PartitionManager.Get_Android_Root_Path(), false);
+\t\t\tPartitionManager.Mount_By_Path("/vendor", false);
+\t\t\tret_val = Run_Update_Binary(path, wipe_cache, AB_OTA_ZIP_TYPE);
+\t\t\tif (!vendor_mount_state)
+\t\t\t\tPartitionManager.UnMount_By_Path("/vendor", false);
+\t\t\tif (!system_mount_state)
+\t\t\t\tPartitionManager.UnMount_By_Path(PartitionManager.Get_Android_Root_Path(), false);
+\t\t}
+\treturn ret_val;
+}
+"""
+
+PACKAGE_CPP_FIXTURE = """\
+  if (auto err = OpenArchiveFd(fd_.get(), path_.c_str(), &zip_handle_); err != 0) {
+"""
+
+IMAGE_MANAGER_H_FIXTURE = """\
+class IImageManager {
+    virtual bool RemoveAllImages() = 0;
+};
+class ImageManager : public IImageManager {
+    bool RemoveAllImages() override;
+};
+"""
+
+BINDER_CPP_FIXTURE = """\
+class ImageManagerBinder {
+    bool RemoveAllImages() override;
+};
+bool ImageManagerBinder::DisableImage(const std::string& name) {
+    return true;
+}
+"""
+
+IMAGE_MANAGER_CPP_FIXTURE = """\
+bool ImageManager::MapImageDevice() {
+#ifndef __ANDROID_RAMDISK__
+    if (!MapWithDmLinear(*partition_opener_.get(), name, timeout_ms, path)) {
+        return false;
+    }
+#else
+    // In recovery, we can *only* use device-mapper, since partitions aren't
+    // mounted. That also means we cannot call GetBlockDeviceForFile.
+    if (!MapWithDmLinear(*partition_opener_.get(), name, timeout_ms, path)) {
+        return false;
+    }
+#endif
+    return true;
+}
+bool ImageManager::Validate() {
+    return true;
+}
+bool ImageManager::RemoveDisabledImages() {
+    return true;
+}
+"""
+
+SNAPSHOT_CPP_FIXTURE = """\
+    if (device_->IsRecovery() || device_->IsFirstStageInit()) {
+        ok = images_->MapImageWithDeviceMapper(opener, cow_image_name, &cow_dev);
+    }
+        if (!EnsureImageManager() || !images_->RemoveAllImages()) {
+            LOG(ERROR) << "Could not remove all snapshot artifacts";
+            return false;
+        }
+"""
+
 VOLD_BP_FIXTURE = """\
     shared_libs: [
         "android.hardware.security.keymint-V3-ndk",
@@ -279,6 +378,14 @@ class TestPatchPbrpRecovery(unittest.TestCase):
             "system/vold/KeyStorage.cpp": KEYSTORAGE_FIXTURE,
             "system/vold/Keystore.cpp": KEYSTORE_FIXTURE,
             "system/vold/Decrypt.cpp": DECRYPT_FIXTURE,
+            "bootable/recovery/partitions.hpp": PARTITIONS_HPP_FIXTURE,
+            "bootable/recovery/partitionmanager.cpp": PARTITIONMANAGER_CPP_FIXTURE,
+            "bootable/recovery/twrpinstall/twinstall.cpp": TWINSTALL_CPP_FIXTURE,
+            "bootable/recovery/twrpinstall/package.cpp": PACKAGE_CPP_FIXTURE,
+            "system/core/fs_mgr/libfiemap/include/libfiemap/image_manager.h": IMAGE_MANAGER_H_FIXTURE,
+            "system/core/fs_mgr/libfiemap/binder.cpp": BINDER_CPP_FIXTURE,
+            "system/core/fs_mgr/libfiemap/image_manager.cpp": IMAGE_MANAGER_CPP_FIXTURE,
+            "system/core/fs_mgr/libsnapshot/snapshot.cpp": SNAPSHOT_CPP_FIXTURE,
         }
         for rel, content in files.items():
             path = root / rel
@@ -294,6 +401,8 @@ class TestPatchPbrpRecovery(unittest.TestCase):
         PATCHER.patch_libhardware_legacy_suspend(root)
         PATCHER.patch_weaver_timeout(root)
         PATCHER.patch_vold_decrypt_fixes(root)
+        PATCHER.patch_fs_mgr_vab_recovery(root)
+        PATCHER.patch_ab_ota_super_unmap(root)
 
     def test_all_patches_and_idempotency(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -341,6 +450,44 @@ class TestPatchPbrpRecovery(unittest.TestCase):
             self.assertIn("rodin: guard null keystore2/optional", dec)
             self.assertGreater(dec.index('#include "Weaver1.h"'), dec.index('#include "KeyStorage.h"'))
 
+            hpp = (root / "bootable/recovery/partitions.hpp").read_text(encoding="utf-8")
+            self.assertIn("bool Unmap_Super_Devices_For_Ota();", hpp)
+            pm = (root / "bootable/recovery/partitionmanager.cpp").read_text(encoding="utf-8")
+            self.assertIn("bool TWPartitionManager::Unmap_Super_Devices_For_Ota()", pm)
+            ti = (root / "bootable/recovery/twrpinstall/twinstall.cpp").read_text(encoding="utf-8")
+            self.assertIn("#include <fstream>", ti)
+            self.assertIn("rodin: unmap super before A/B OTA", ti)
+            self.assertIn("PartitionManager.Unmap_Super_Devices_For_Ota();", ti)
+            self.assertIn("rodin: capture update_engine_sideload stderr", ti)
+            self.assertIn('gui_print("UE: %s\\n", l.c_str());', ti)
+            self.assertIn("rodin: file-backed package for /sideload", ti)
+            self.assertIn("Package::CreateFilePackage(", ti)
+            self.assertIn("rodin: prepare Virtual A/B workspace", ti)
+            self.assertIn("mkdir -p /metadata/ota/snapshots /metadata/gsi/ota", ti)
+            self.assertIn("mkdir -p /data/gsi/ota", ti)
+            self.assertNotIn('PartitionManager.Mount_By_Path("/vendor", false);', ti)
+
+            pkg = (root / "bootable/recovery/twrpinstall/package.cpp").read_text(encoding="utf-8")
+            self.assertIn("OpenArchiveFd(fd_.get(), path_.c_str(), &zip_handle_, false);", pkg)
+
+            im_h = (root / "system/core/fs_mgr/libfiemap/include/libfiemap/image_manager.h").read_text(encoding="utf-8")
+            self.assertIn("virtual bool DisableAllImages() = 0;", im_h)
+            self.assertIn("bool DisableAllImages() override;", im_h)
+
+            binder = (root / "system/core/fs_mgr/libfiemap/binder.cpp").read_text(encoding="utf-8")
+            self.assertIn("bool ImageManagerBinder::DisableAllImages()", binder)
+
+            im_cpp = (root / "system/core/fs_mgr/libfiemap/image_manager.cpp").read_text(encoding="utf-8")
+            self.assertIn("bool ImageManager::DisableAllImages()", im_cpp)
+            self.assertIn("Deferring disabled image cleanup until normal boot", im_cpp)
+            self.assertIn("rodin: loop-map recovery backing image", im_cpp)
+            self.assertIn("MapWithLoopDevice(name, timeout_ms, path)", im_cpp)
+
+            snap = (root / "system/core/fs_mgr/libsnapshot/snapshot.cpp").read_text(encoding="utf-8")
+            self.assertIn("rodin: let recovery MapImageDevice choose loop", snap)
+            self.assertIn("if (device_->IsFirstStageInit()) {", snap)
+            self.assertIn("images_->DisableAllImages()", snap)
+
             tracked = (
                 "system/core/init/first_stage_init.cpp",
                 "build/soong/ui/build/soong.go",
@@ -357,6 +504,14 @@ class TestPatchPbrpRecovery(unittest.TestCase):
                 "system/vold/KeyStorage.cpp",
                 "system/vold/Keystore.cpp",
                 "system/vold/Decrypt.cpp",
+                "bootable/recovery/partitions.hpp",
+                "bootable/recovery/partitionmanager.cpp",
+                "bootable/recovery/twrpinstall/twinstall.cpp",
+                "bootable/recovery/twrpinstall/package.cpp",
+                "system/core/fs_mgr/libfiemap/include/libfiemap/image_manager.h",
+                "system/core/fs_mgr/libfiemap/binder.cpp",
+                "system/core/fs_mgr/libfiemap/image_manager.cpp",
+                "system/core/fs_mgr/libsnapshot/snapshot.cpp",
             )
             snapshot = {rel: (root / rel).read_text(encoding="utf-8") for rel in tracked}
             self._run_all(root)
