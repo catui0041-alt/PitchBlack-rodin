@@ -83,11 +83,11 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 
-private val BgDark = Color(0xFF0E1117)
-private val CardDark = Color(0xFF171C26)
-private val CardBorder = Color(0xFF283040)
-private val OrangePrimary = Color(0xFFFF6D00)
-private val OrangeLight = Color(0xFFFF9E40)
+private val BgDark = Color(0xFF06090E)
+private val CardDark = Color(0xFF0F1622)
+private val CardBorder = Color(0xFF1E2D3D)
+private val OrangePrimary = Color(0xFF00B8D9)
+private val OrangeLight = Color(0xFF4FD8F5)
 private val TextMuted = Color(0xFF9AA5B8)
 private val GreenOk = Color(0xFF2ECC71)
 private val YellowWarn = Color(0xFFF39C12)
@@ -231,7 +231,7 @@ fun RodinRepackerApp() {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Brush.verticalGradient(listOf(Color(0xFF141822), BgDark, BgDark)))
+                .background(Brush.verticalGradient(listOf(Color(0xFF0B1624), BgDark, BgDark)))
                 .padding(horizontal = 20.dp)
                 .padding(top = 48.dp, bottom = 24.dp)
                 .verticalScroll(rememberScrollState()),
