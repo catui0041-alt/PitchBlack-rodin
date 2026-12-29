@@ -44,7 +44,8 @@ PRODUCT_PACKAGES += \
     fsck.erofs \
     fsck.f2fs \
     lpdump \
-    make_f2fs
+    make_f2fs \
+    se_omapi_recovery
 
 # lpunpack is a host-only tool. Listing it here makes main.mk fail the build
 # with "Host modules should be in PRODUCT_HOST_PACKAGES, not PRODUCT_PACKAGES",
@@ -73,9 +74,19 @@ PRODUCT_COPY_FILES += \
     $(DEVICE_PATH)/recovery/root/init.recovery.mitee.rc:recovery/root/init.recovery.mitee.rc \
     $(RODIN_RECOVERY_ETC)/recovery.fstab:recovery/root/system/etc/recovery.fstab \
     $(RODIN_RECOVERY_ETC)/twrp.flags:recovery/root/system/etc/twrp.flags \
-    $(RODIN_RECOVERY_ETC)/task_profiles.json:recovery/root/system/etc/task_profiles.json \
     $(RODIN_RECOVERY_ETC)/vintf/manifest.xml:recovery/root/system/etc/vintf/manifest.xml \
-    $(DEVICE_PATH)/recovery/root/vendor/etc/vintf/manifest.xml:recovery/root/vendor/etc/vintf/manifest.xml
+    $(DEVICE_PATH)/recovery/root/vendor/etc/vintf/manifest.xml:recovery/root/vendor/etc/vintf/manifest.xml \
+    $(DEVICE_PATH)/recovery/root/vendor/etc/vintf/manifest/se_omapi.xml:recovery/root/vendor/etc/vintf/manifest/se_omapi.xml
+
+# Prefer the AOSP 14 tree's own task_profiles.json so libprocessgroup and logd
+# parse profiles without schema mismatch.
+ifneq ($(wildcard system/core/libprocessgroup/profiles/task_profiles.json),)
+PRODUCT_COPY_FILES += \
+    system/core/libprocessgroup/profiles/task_profiles.json:recovery/root/system/etc/task_profiles.json
+else
+PRODUCT_COPY_FILES += \
+    $(RODIN_RECOVERY_ETC)/task_profiles.json:recovery/root/system/etc/task_profiles.json
+endif
 
 # first_stage_ramdisk fstab (used while the vendor ramdisk mounts partitions
 # before the recovery UI starts).

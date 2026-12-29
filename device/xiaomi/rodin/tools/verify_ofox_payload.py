@@ -111,6 +111,10 @@ ENTRYPOINT_SEARCH_DIRS: list[tuple[str, tuple[str, ...]]] = [
         ("system/lib64/rodin-compat", "vendor/lib64", "system/lib64", "system/lib64/bootstrap"),
     ),
     (
+        "vendor/bin/hw/se_omapi_recovery",
+        ("system/lib64/rodin-compat", "system/lib64", "system/lib64/bootstrap", "vendor/lib64"),
+    ),
+    (
         "system/bin/vendor.xiaomi.hw.touchfeature-service-recovery",
         ("system/lib64/rodin-compat", "system/lib64/rodin-touch", "system/lib64", "system/lib64/bootstrap", "vendor/lib64"),
     ),

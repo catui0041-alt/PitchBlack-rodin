@@ -89,7 +89,7 @@ log_service_snapshot() {
     if ! command -v "${GETPROP_BIN}" >/dev/null 2>&1; then
         return 0
     fi
-    for svc in servicemanager logd rodin_boot_hal keystore2 se_omapi adbd rodin_tee_supplicant rodin_keymint_mitee rodin_gatekeeper_mitee rodin_secure_element rodin_weaver_nxp rodin_touchfeature; do
+    for svc in servicemanager logd rodin_boot_hal keystore2 se_omapi_recovery adbd rodin_tee_supplicant rodin_keymint_mitee rodin_gatekeeper_mitee rodin_secure_element rodin_weaver_nxp rodin_touchfeature; do
         val="$(get_prop "init.svc.${svc}")"
         log "svc ${svc}=${val:-unset}"
     done
@@ -630,7 +630,7 @@ case "${MODE}" in
             echo "=== rodin recovery late diagnostic snapshot ==="
             echo "kernel=${KVER}"
             echo "--- service states ---"
-            for svc in servicemanager logd rodin_boot_hal keystore2 se_omapi adbd rodin_tee_supplicant rodin_keymint_mitee rodin_gatekeeper_mitee rodin_secure_element rodin_weaver_nxp rodin_touchfeature; do
+            for svc in servicemanager logd rodin_boot_hal keystore2 se_omapi_recovery adbd rodin_tee_supplicant rodin_keymint_mitee rodin_gatekeeper_mitee rodin_secure_element rodin_weaver_nxp rodin_touchfeature; do
                 val="$(get_prop "init.svc.${svc}")"
                 echo "svc ${svc}=${val:-unset}"
             done

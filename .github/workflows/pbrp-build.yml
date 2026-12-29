@@ -435,7 +435,9 @@ jobs:
           test -d "$root_dir"
           test -x "$PBRP_TOP/out/host/linux-x86/bin/mkbootfs"
           test -x "$PBRP_TOP/out/host/linux-x86/bin/avbtool"
+          cp -f "$root_dir/system/etc/task_profiles.json" "$GITHUB_WORKSPACE/task_profiles.a14.json" 2>/dev/null || true
           rsync -a "$GITHUB_WORKSPACE/device-tree/device/xiaomi/rodin/recovery/root/" "$root_dir/"
+          if [ -s "$GITHUB_WORKSPACE/task_profiles.a14.json" ]; then cp -f "$GITHUB_WORKSPACE/task_profiles.a14.json" "$root_dir/system/etc/task_profiles.json"; rm -f "$GITHUB_WORKSPACE/task_profiles.a14.json"; fi
           chmod 755 "$root_dir/system/bin/load-touch-modules.sh" "$root_dir/system/bin/rodin-safety-check" 2>/dev/null || true
 
       - name: Show compiler cache statistics
@@ -534,7 +536,7 @@ jobs:
               "  - HyperOS 3 / 4 (Global & CN — Android 15 / 6.6.89 & OS4 baseline)",
               "  - AOSP 16 / 17 & OSS 16 / 17, LineageOS 24, Halcyon",
               "  - Infinity X (`6.6.165`) & RedPanda (`6.18.68`)",
-              "- **Key Fixes:** `TW_NO_SCREEN_BLANK := true` (fixes dead touch after screen timeout), `rodin-compat` `LD_LIBRARY_PATH` + `DT_RPATH` fix, removed A16 `logd` override, `zstd -19`, pure-Kotlin `Rodin-Repacker-PBRP.apk v1.2.0`",
+              "- **Key Fixes:** AIDL Weaver V2 client + native `se_omapi_recovery` (eSE1 bridge), fixed `libvold` `installProvisioningKey` false failure (preventing wrappedkey / MITEE cmd 24 -33), fixed `KeyStorage` empty optional dereference (`scudo` SIGABRT) + `Decrypt` null/optional guards, fixed `logd` SIGABRT (working `logcat.txt`), `PRODUCT_SHIPPING_API_LEVEL := 35`, strict stock-GKI `first_stage_init` guard, `TW_NO_SCREEN_BLANK := true`, `zstd -19`, `Rodin-Repacker-PBRP.apk v2.0.0` (Universal Base mode)",
               "- **Release Files (4 clean assets):**",
               "  - `PBRP-rodin-Universal-AVB-DISABLED.img`",
               "  - `PBRP-rodin-Universal-AVB-ENABLED.img`",

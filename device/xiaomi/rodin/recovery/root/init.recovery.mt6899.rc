@@ -72,6 +72,16 @@ service rodin_boot_hal /system/bin/hw/android.hardware.boot-service.mtk_recovery
     seclabel u:r:recovery:s0
     interface aidl android.hardware.boot.IBootControl/default
 
+# Native OMAPI V1 service bridging android.se.omapi.ISecureElementService/default
+# to vendor.xiaomi.hardware.secure_element-service (eSE1) for NXP AIDL Weaver.
+service se_omapi_recovery /vendor/bin/hw/se_omapi_recovery
+    disabled
+    class hal
+    user system
+    group system
+    setenv LD_LIBRARY_PATH /system/lib64/rodin-compat:/system/lib64:/vendor/lib64
+    seclabel u:r:recovery:s0
+
 on init
     setprop sys.usb.ffs.aio_compat 1
     # Let the platform recovery init.rc own ConfigFS/FunctionFS gadget setup.
@@ -104,6 +114,7 @@ on early-boot
     chown nfc nfc /dev/nq-nci
     chown system secure_element /dev/p73
     start rodin_secure_element
+    start se_omapi_recovery
     start rodin_weaver_nxp
 
     # 3. Touch and haptics have no crypto ordering requirement, but keep the

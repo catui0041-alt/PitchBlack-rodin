@@ -81,7 +81,7 @@ on fs
 on property:twrp.all.users.decrypted=true
     stop keystore2
     stop rodin_weaver_nxp
-    stop se_omapi
+    stop se_omapi_recovery
     stop rodin_secure_element
     stop rodin_gatekeeper_mitee
     stop rodin_keymint_mitee

@@ -198,6 +198,11 @@ TW_INCLUDE_FBE_METADATA_DECRYPT := true
 TW_USE_FSCRYPT_POLICY := 2
 TW_INCLUDE_OMAPI := true
 
+# Native OMAPI V1 service for NXP AIDL Weaver (device/xiaomi/rodin/omapi) and
+# AIDL Weaver V2 NDK client library (linked by patched libvold/recovery/libtar).
+TW_RECOVERY_ADDITIONAL_RELINK_VENDOR_HW_BINARY_FILES += $(TARGET_OUT_VENDOR_EXECUTABLES)/hw/se_omapi_recovery
+TW_RECOVERY_ADDITIONAL_RELINK_LIBRARY_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/android.hardware.weaver-V2-ndk.so
+
 # Prevent KeyMint 3.0 patch-level rollback rejection when decrypting newer
 # HyperOS or Android 16 ROMs whose patch dates exceed the AOSP tree date.
 PLATFORM_VERSION := 99.87.36

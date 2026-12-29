@@ -263,6 +263,8 @@ system/bin/fastbootd
 system/lib64/libc.so
 system/lib64/libm.so
 system/lib64/libdl.so
+system/lib64/android.hardware.weaver-V2-ndk.so
+vendor/bin/hw/se_omapi_recovery
 system/etc/recovery.fstab
 system/etc/twrp.flags
 system/etc/task_profiles.json
