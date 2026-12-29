@@ -536,7 +536,7 @@ jobs:
               "  - HyperOS 3 / 4 (Global & CN — Android 15 / 6.6.89 & OS4 baseline)",
               "  - AOSP 16 / 17 & OSS 16 / 17, LineageOS 24, Halcyon",
               "  - Infinity X (`6.6.165`) & RedPanda (`6.18.68`)",
-              "- **Key Fixes:** AIDL Weaver V2 client + native `se_omapi_recovery` (eSE1 bridge), fixed `libvold` `installProvisioningKey` false failure (preventing wrappedkey / MITEE cmd 24 -33), fixed `KeyStorage` empty optional dereference (`scudo` SIGABRT) + `Decrypt` null/optional guards, fixed `logd` SIGABRT (working `logcat.txt`), `PRODUCT_SHIPPING_API_LEVEL := 35`, strict stock-GKI `first_stage_init` guard, `TW_NO_SCREEN_BLANK := true`, `zstd -19`, `Rodin-Repacker-PBRP.apk v2.0.0` (Universal Base mode)",
+              "- **Key Fixes:** AIDL Weaver V2 client + native `se_omapi_recovery` (eSE1 bridge), fixed `libvold` `installProvisioningKey` false failure (preventing wrappedkey / MITEE cmd 24 -33), fixed `KeyStorage` empty optional dereference (`scudo` SIGABRT) + `Decrypt` null/optional guards, fixed `logd` SIGABRT (working `logcat.txt`), strict stock-GKI `first_stage_init` guard, `TW_NO_SCREEN_BLANK := true`, `zstd -19`, `Rodin-Repacker-PBRP.apk v2.0.0` (Universal Base mode)",
               "- **Release Files (4 clean assets):**",
               "  - `PBRP-rodin-Universal-AVB-DISABLED.img`",
               "  - `PBRP-rodin-Universal-AVB-ENABLED.img`",

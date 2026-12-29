@@ -22,7 +22,8 @@ BOARD_VENDOR := xiaomi
 TARGET_VENDOR := xiaomi
 PB_CODE := rodin
 
-PRODUCT_SHIPPING_API_LEVEL := 35
+# Keep 34 on PBRP android-14.0 (BOARD_SYSTEMSDK_VERSIONS=34 rejects 35 in config.mk:835).
+PRODUCT_SHIPPING_API_LEVEL := 34
 
 BUILD_FINGERPRINT := POCO/rodin_global/rodin:15/AP3A.240905.015.A2/OS3.0.302.0.WOJMIXM:user/release-keys
 PRIVATE_BUILD_DESC := rodin_global-user 15 AP3A.240905.015.A2 OS3.0.302.0.WOJMIXM release-keys
